@@ -58,6 +58,31 @@ class DummyPeopleRecognition3DNode:
 
         return person
 
+    @staticmethod
+    def _fixed_person3d(rgb, spec):
+        """
+        A person from the ~people parameter, the same on every call, so that a test knows who HERO sees.
+
+        Example: {'name': '', 'posture': 'sitting', 'tags': ['LWaving'], 'shirt_colors': ['red'], 'x': 0.5, 'z': 2.0}
+        is an unknown person (no name), sitting and raising the left arm, in a red shirt, 2 m in front of the camera
+        and 0.5 m to the right in the image.
+        """
+        person = Person3D()
+        person.header = rgb.header
+        person.name = spec.get('name', '')
+        person.age = spec.get('age', 30)
+        person.gender = spec.get('gender', 0)
+        person.gender_confidence = 0.9
+        person.posture = spec.get('posture', 'standing')
+        person.emotion = 'happy'
+        person.shirt_colors = list(spec.get('shirt_colors', []))
+        person.tags = list(spec.get('tags', []))
+        person.position = Point(x=float(spec.get('x', 0.0)), y=float(spec.get('y', 0.0)), z=float(spec.get('z', 2.0)))
+        person.face.roi = RegionOfInterest(width=200, height=200)
+        person.pointing_pose = Pose(position=person.position,
+                                    orientation=Quaternion(*quaternion_from_euler(0, 0, math.pi / 2)))
+        return person
+
     def _recognize_people_3d_srv(self, req):
         """
         Callback when the RecognizePeople3D service is called
@@ -68,6 +93,12 @@ class DummyPeopleRecognition3DNode:
         """
         # Convert to opencv images
         rospy.loginfo("Detecting people in 3D from incoming RGB-D image")
+        # Fixed people, read on every call so that a test can change them while the node runs:
+        #   rosparam set <node>/people "[{name: '', posture: sitting, tags: [LWaving], shirt_colors: [red], z: 2.0}]"
+        fixed = rospy.get_param('~people', None)
+        if fixed is not None:
+            return RecognizePeople3DResponse(people=[self._fixed_person3d(req.image_rgb, spec) for spec in fixed])
+
         if self._prompt:
             names_str = raw_input("Please enter the names of the people the robot should see, comma-separated: ")
             names = [name.strip() for name in names_str.split(",")]

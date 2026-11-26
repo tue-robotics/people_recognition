@@ -88,6 +88,32 @@ def get_frame_from_vector(x_vector,
     return kdl.Frame(rotation, translation)
 
 
+def posture_from_tags(tags: List[str], skeleton) -> str:
+    """
+    The posture of a person from the tags of get_person_tags: 'lying' or 'sitting' when a knee says so, 'standing'
+    when the knees and shoulders are seen and neither says lying or sitting, and '' when it cannot be told (no knee in
+    view).
+
+    >>> posture_from_tags(['LSitting', 'RNotHolding'], {})
+    'sitting'
+    >>> posture_from_tags([], {'LShoulder': 0, 'LKnee': 0})
+    'standing'
+    >>> posture_from_tags([], {'LShoulder': 0})
+    ''
+
+    :param tags: the tags of the person
+    :param skeleton: the skeleton (or any container of joint names) the tags were made from
+    """
+    if any(tag.endswith('Laying') for tag in tags):
+        return 'lying'
+    if any(tag.endswith('Sitting') for tag in tags):
+        return 'sitting'
+    for side in ('L', 'R'):
+        if side + 'Shoulder' in skeleton and side + 'Knee' in skeleton:
+            return 'standing'
+    return ''
+
+
 class Skeleton(object):
     """
     Dictionary of all joints, the following joins could be available:
@@ -310,18 +336,19 @@ class PeopleRecognizer3D(object):
 
             # rospy.loginfo("Skeleton: {}".format(skeleton))
 
+            tags = self.get_person_tags(skeleton)
             person3d = Person3D(
                 header=rgb.header,
                 name=person2d.name,
                 age=person2d.age,
                 gender=person2d.gender,
                 gender_confidence=person2d.gender_confidence,
-                posture=person2d.posture,
+                posture=person2d.posture or posture_from_tags(tags, skeleton),
                 emotion=person2d.emotion,
                 shirt_colors=person2d.shirt_colors,
                 body_parts_pose=person2d.body_parts,
                 position=point3d,
-                tags=self.get_person_tags(skeleton),
+                tags=tags,
                 face=person2d.face
             )
 
@@ -451,10 +478,17 @@ class PeopleRecognizer3D(object):
         """
         Method to get tags for a skeleton. The possible elements of the tag
         list are:
-            1. LWaving/LPointing | RWaving/RPointing
-            2. LLaying/LSitting | RLaying/RSitting
-            3. LHolding | RHolding
-            4. LNotHolding | RNotHolding
+            1. LWaving/LPointing | RWaving/RPointing (per arm: L is the person's left arm)
+            2. PointingLeft | PointingRight (the direction, as the person sees it)
+            3. LLaying/LSitting | RLaying/RSitting
+            4. LHolding | RHolding
+            5. LNotHolding | RNotHolding
+
+        The joints are in the camera frame (x to the right in the image, y down). A person facing the camera has their
+        left on the right of the image, so an arm stretched to the right of the image points to the person's left.
+        Example: a left wrist 0.5 m right of the left shoulder in the image, at shoulder height, gives
+        ['LPointing', 'PointingLeft']; a right wrist 0.5 m left of the right shoulder gives ['PointingRight'] (no
+        RPointing, which only means an arm stretched to the right of the image, as before).
 
         :param: skeleton: The filtered skeleton of a person
         :return: tags: List of tags for the person
@@ -481,6 +515,10 @@ class PeopleRecognizer3D(object):
 
                 elif wrist.x > (shoulder.x + self._hor_threshold):
                     tags.append(side + 'Pointing')
+                    tags.append('PointingLeft')
+
+                elif wrist.x < (shoulder.x - self._hor_threshold):
+                    tags.append('PointingRight')
 
                 try:
                     elbow = skeleton[side + 'Elbow'].point
