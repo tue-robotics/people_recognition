@@ -29,8 +29,11 @@
   <exec_depend>people_recognition_2d</exec_depend>
   <exec_depend>people_recognition_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rospy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>tf</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
 
   <test_depend>python3-nose</test_depend>

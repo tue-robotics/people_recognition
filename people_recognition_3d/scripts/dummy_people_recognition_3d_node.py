@@ -2,9 +2,12 @@
 
 # ROS modules
 import math
+import os
 
 import rospy
-from tf.transformations import quaternion_from_euler
+import tf2_ros
+import yaml
+from tf.transformations import quaternion_from_euler, quaternion_matrix
 from visualization_msgs.msg import MarkerArray
 import random
 
@@ -13,6 +16,8 @@ from people_recognition_msgs.msg import Person3D, People3D
 from people_recognition_msgs.srv import RecognizePeople3D, RecognizePeople3DResponse
 from geometry_msgs.msg import Point, Pose, Quaternion
 from sensor_msgs.msg import RegionOfInterest
+
+from people_recognition_3d.sim_people import people_in_view, tan_half_fov
 
 
 class DummyPeopleRecognition3DNode:
@@ -23,6 +28,13 @@ class DummyPeopleRecognition3DNode:
 
         self._prompt = prompt
         self._counter = 0
+
+        # People at fixed places in the world (see people_recognition_3d.sim_people)
+        self._world_frame = rospy.get_param('~world_frame', 'map')
+        self._max_range = rospy.get_param('~max_range', 6.0)
+        self._tf_buffer = tf2_ros.Buffer()
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer)
+        self._load_world_people(rospy.get_param('~world_people_file', ''))
 
         rospy.loginfo("PeopleRecognition3DNode initialized:")
 
@@ -83,6 +95,38 @@ class DummyPeopleRecognition3DNode:
                                     orientation=Quaternion(*quaternion_from_euler(0, 0, math.pi / 2)))
         return person
 
+    @staticmethod
+    def _load_world_people(path):
+        """
+        Put the people of the world's file (e.g. hero_bringup/parameters/simulator/worlds/impuls/people.yaml) on
+        ~world_people, unless that is set already. A world without the file keeps the random people.
+        """
+        if not path or not os.path.isfile(path) or rospy.has_param('~world_people'):
+            return
+        with open(path) as f:
+            people = yaml.safe_load(f) or []
+        rospy.set_param('~world_people', people)
+        rospy.loginfo("{} people at fixed places in the world, from {}".format(len(people), path))
+
+    def _world_people_in_view(self, req, world_people):
+        """The people of ~world_people in front of the camera, at their place in the camera frame"""
+        frame = req.image_rgb.header.frame_id
+        try:
+            transform = self._tf_buffer.lookup_transform(frame, self._world_frame, req.image_rgb.header.stamp,
+                                                         rospy.Duration(0.5))
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+            try:
+                transform = self._tf_buffer.lookup_transform(frame, self._world_frame, rospy.Time(0))
+            except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
+                rospy.logwarn("No transform from {} to {}, so no people: {}".format(self._world_frame, frame, e))
+                return []
+        q, t = transform.transform.rotation, transform.transform.translation
+        rotation = quaternion_matrix([q.x, q.y, q.z, q.w])[:3, :3]
+        info = req.camera_info_depth
+        seen = people_in_view(world_people, rotation, [t.x, t.y, t.z], tan_half_fov(info.width, info.K[0]),
+                              max_range=self._max_range)
+        return [self._fixed_person3d(req.image_rgb, dict(person, x=x, y=y, z=z)) for person, (x, y, z) in seen]
+
     def _recognize_people_3d_srv(self, req):
         """
         Callback when the RecognizePeople3D service is called
@@ -98,6 +142,11 @@ class DummyPeopleRecognition3DNode:
         fixed = rospy.get_param('~people', None)
         if fixed is not None:
             return RecognizePeople3DResponse(people=[self._fixed_person3d(req.image_rgb, spec) for spec in fixed])
+        # People at fixed places in the world, only while they are in front of the camera:
+        #   rosparam set <node>/world_people "[{x: 12.25, y: 2.2, posture: standing, tags: [LWaving]}]"
+        world_people = rospy.get_param('~world_people', None)
+        if world_people is not None:
+            return RecognizePeople3DResponse(people=self._world_people_in_view(req, world_people))
 
         if self._prompt:
             names_str = raw_input("Please enter the names of the people the robot should see, comma-separated: ")
