@@ -9,7 +9,8 @@ import unittest
 
 import numpy as np
 
-from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_FOV, people_in_view, tan_half_fov
+from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_FOV, LEVEL_CAMERA_AXES, people_in_view, \
+    person_image_points, tan_half_fov, world_axes_in_camera
 
 # world -> camera: x_cam = -y_world, y_cam = -(z_world - 1), z_cam = x_world
 ROTATION = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
@@ -48,6 +49,38 @@ class TestPeopleInView(unittest.TestCase):
     def test_the_field_of_view_from_the_camera_info(self):
         self.assertAlmostEqual(math.tan(math.radians(45)), tan_half_fov(640, 320))
         self.assertEqual(DEFAULT_TAN_HALF_FOV, tan_half_fov(0, 0))
+
+
+
+class TestPersonImagePoints(unittest.TestCase):
+    """The box the simulated people detector gives a person, for the world model's picture of them (37q, P4d)"""
+    CAMERA = (500.0, 500.0, 320.0, 240.0)
+
+    def box(self, person, centre, axes):
+        points = person_image_points(person, centre, axes, *self.CAMERA)
+        us, vs = [u for u, _ in points], [v for _, v in points]
+        return min(us), min(vs), max(us), max(vs)
+
+    def test_a_standing_person_spans_floor_to_head_and_their_width(self):
+        person = {'x': 3.0, 'y': 0.0, 'posture': 'standing'}
+        [(_, centre)] = seen(person)
+        u0, v0, u1, v1 = self.box(person, centre, world_axes_in_camera(ROTATION))
+        # 0.6 m wide at 2.7 to 3.3 m; 1.8 m tall from 1 m below the camera (floor) to 0.8 m above it
+        self.assertAlmostEqual(320 - 500 * 0.3 / 2.7, u0)
+        self.assertAlmostEqual(320 + 500 * 0.3 / 2.7, u1)
+        self.assertAlmostEqual(240 - 500 * 0.8 / 2.7, v0)
+        self.assertAlmostEqual(240 + 500 * 1.0 / 2.7, v1)
+
+    def test_the_world_axes_seen_from_the_camera(self):
+        self.assertEqual(LEVEL_CAMERA_AXES, world_axes_in_camera(np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])))
+
+    def test_a_sitting_person_is_lower_and_a_person_given_in_the_camera_frame_too(self):
+        _, top_standing, _, _ = self.box({}, (0.0, 0.0, 3.0), LEVEL_CAMERA_AXES)
+        _, top_sitting, _, _ = self.box({'posture': 'sitting'}, (0.0, 0.0, 3.0), LEVEL_CAMERA_AXES)
+        self.assertGreater(top_sitting, top_standing)  # the head is lower: further down in the image
+
+    def test_corners_behind_the_camera_are_left_out(self):
+        self.assertEqual([], person_image_points({}, (0.0, 0.0, -2.0), LEVEL_CAMERA_AXES, *self.CAMERA))
 
 
 if __name__ == '__main__':

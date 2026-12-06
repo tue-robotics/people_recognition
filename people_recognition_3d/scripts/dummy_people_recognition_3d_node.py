@@ -15,9 +15,11 @@ import random
 from people_recognition_msgs.msg import Person3D, People3D
 from people_recognition_msgs.srv import RecognizePeople3D, RecognizePeople3DResponse
 from geometry_msgs.msg import Point, Pose, Quaternion
+from image_recognition_msgs.msg import Recognition
 from sensor_msgs.msg import RegionOfInterest
 
-from people_recognition_3d.sim_people import people_in_view, tan_half_fov
+from people_recognition_3d.sim_people import LEVEL_CAMERA_AXES, people_in_view, person_image_points, tan_half_fov, \
+    world_axes_in_camera
 
 
 class DummyPeopleRecognition3DNode:
@@ -71,13 +73,16 @@ class DummyPeopleRecognition3DNode:
         return person
 
     @staticmethod
-    def _fixed_person3d(rgb, spec):
+    def _fixed_person3d(rgb, spec, camera_info=None, axes=LEVEL_CAMERA_AXES):
         """
         A person from the ~people parameter, the same on every call, so that a test knows who HERO sees.
 
         Example: {'name': '', 'posture': 'sitting', 'tags': ['LWaving'], 'shirt_colors': ['red'], 'x': 0.5, 'z': 2.0}
         is an unknown person (no name), sitting and raising the left arm, in a red shirt, 2 m in front of the camera
         and 0.5 m to the right in the image.
+
+        With the camera info, the person's body parts are the corners of the box around them in the image (as the
+        real detector's keypoints span the person), so that the world model keeps their picture for the VLM.
         """
         person = Person3D()
         person.header = rgb.header
@@ -93,6 +98,13 @@ class DummyPeopleRecognition3DNode:
         person.face.roi = RegionOfInterest(width=200, height=200)
         person.pointing_pose = Pose(position=person.position,
                                     orientation=Quaternion(*quaternion_from_euler(0, 0, math.pi / 2)))
+        if camera_info is not None and camera_info.K[0]:
+            k = camera_info.K
+            centre = (person.position.x, person.position.y, person.position.z)
+            for u, v in person_image_points(spec, centre, axes, k[0], k[4], k[2], k[5]):
+                u = int(round(min(max(u, 0), camera_info.width - 1)))
+                v = int(round(min(max(v, 0), camera_info.height - 1)))
+                person.body_parts_pose.append(Recognition(roi=RegionOfInterest(x_offset=u, y_offset=v)))
         return person
 
     @staticmethod
@@ -125,7 +137,9 @@ class DummyPeopleRecognition3DNode:
         info = req.camera_info_depth
         seen = people_in_view(world_people, rotation, [t.x, t.y, t.z], tan_half_fov(info.width, info.K[0]),
                               max_range=self._max_range)
-        return [self._fixed_person3d(req.image_rgb, dict(person, x=x, y=y, z=z)) for person, (x, y, z) in seen]
+        axes = world_axes_in_camera(rotation)
+        return [self._fixed_person3d(req.image_rgb, dict(person, x=x, y=y, z=z), info, axes)
+                for person, (x, y, z) in seen]
 
     def _recognize_people_3d_srv(self, req):
         """
@@ -141,7 +155,8 @@ class DummyPeopleRecognition3DNode:
         #   rosparam set <node>/people "[{name: '', posture: sitting, tags: [LWaving], shirt_colors: [red], z: 2.0}]"
         fixed = rospy.get_param('~people', None)
         if fixed is not None:
-            return RecognizePeople3DResponse(people=[self._fixed_person3d(req.image_rgb, spec) for spec in fixed])
+            return RecognizePeople3DResponse(people=[self._fixed_person3d(req.image_rgb, spec, req.camera_info_depth)
+                                                     for spec in fixed])
         # People at fixed places in the world, only while they are in front of the camera:
         #   rosparam set <node>/world_people "[{x: 12.25, y: 2.2, posture: standing, tags: [LWaving]}]"
         world_people = rospy.get_param('~world_people', None)
