@@ -21,6 +21,7 @@
   <buildtool_depend>python3-setuptools</buildtool_depend>
 
   <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>gazebo_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>image_geometry</exec_depend>
   <exec_depend>image_recognition_msgs</exec_depend>

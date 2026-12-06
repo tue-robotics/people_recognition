@@ -9,8 +9,10 @@ import unittest
 
 import numpy as np
 
+from sensor_msgs.msg import CameraInfo
+
 from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_FOV, LEVEL_CAMERA_AXES, people_in_view, \
-    person_image_points, tan_half_fov, world_axes_in_camera
+    people_of_world, person_image_box, tan_half_fov, world_axes_in_camera
 
 # world -> camera: x_cam = -y_world, y_cam = -(z_world - 1), z_cam = x_world
 ROTATION = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
@@ -50,16 +52,30 @@ class TestPeopleInView(unittest.TestCase):
         self.assertAlmostEqual(math.tan(math.radians(45)), tan_half_fov(640, 320))
         self.assertEqual(DEFAULT_TAN_HALF_FOV, tan_half_fov(0, 0))
 
+    def test_a_person_above_or_below_the_image_is_not_seen(self):
+        # C2: only the horizontal field of view was checked; the camera looks level, the person is 2 m higher or lower
+        self.assertEqual([], seen({'x': 3.0, 'y': 0.0, 'height': 3.0}))
+        self.assertEqual([], seen({'x': 3.0, 'y': 0.0, 'height': -1.0}))
 
 
-class TestPersonImagePoints(unittest.TestCase):
+class TestPeopleOfWorld(unittest.TestCase):
+    def test_the_person_models_of_the_objects_file(self):
+        objects = [{'id': 'person-kitchen', 'type': 'person_standing', 'x': 12.25, 'y': 2.2, 'z': 0.0, 'yaw': -2.38,
+                    'person': {'posture': 'standing', 'tags': ['LNotHolding'], 'shirt_colors': ['white']}},
+                   {'id': 'apple-1', 'type': 'apple', 'x': 1.0, 'y': 2.0, 'z': 0.8}]
+        self.assertEqual([{'id': 'person-kitchen', 'x': 12.25, 'y': 2.2, 'yaw': -2.38, 'posture': 'standing',
+                           'tags': ['LNotHolding'], 'shirt_colors': ['white']}], people_of_world(objects))
+        self.assertEqual([], people_of_world(None))
+
+
+
+class TestPersonImageBox(unittest.TestCase):
     """The box the simulated people detector gives a person, for the world model's picture of them (37q, P4d)"""
-    CAMERA = (500.0, 500.0, 320.0, 240.0)
 
-    def box(self, person, centre, axes):
-        points = person_image_points(person, centre, axes, *self.CAMERA)
-        us, vs = [u for u, _ in points], [v for _, v in points]
-        return min(us), min(vs), max(us), max(vs)
+    CAMERA = CameraInfo(width=640, height=480, P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])
+
+    def box(self, person, centre, axes=LEVEL_CAMERA_AXES):
+        return person_image_box(person, centre, axes, self.CAMERA, 640, 480)
 
     def test_a_standing_person_spans_floor_to_head_and_their_width(self):
         person = {'x': 3.0, 'y': 0.0, 'posture': 'standing'}
@@ -74,13 +90,22 @@ class TestPersonImagePoints(unittest.TestCase):
     def test_the_world_axes_seen_from_the_camera(self):
         self.assertEqual(LEVEL_CAMERA_AXES, world_axes_in_camera(np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])))
 
-    def test_a_sitting_person_is_lower_and_a_person_given_in_the_camera_frame_too(self):
-        _, top_standing, _, _ = self.box({}, (0.0, 0.0, 3.0), LEVEL_CAMERA_AXES)
-        _, top_sitting, _, _ = self.box({'posture': 'sitting'}, (0.0, 0.0, 3.0), LEVEL_CAMERA_AXES)
+    def test_a_sitting_person_is_lower(self):
+        _, top_standing, _, _ = self.box({}, (0.0, 0.0, 3.0))
+        _, top_sitting, _, _ = self.box({'posture': 'sitting'}, (0.0, 0.0, 3.0))
         self.assertGreater(top_sitting, top_standing)  # the head is lower: further down in the image
 
-    def test_corners_behind_the_camera_are_left_out(self):
-        self.assertEqual([], person_image_points({}, (0.0, 0.0, -2.0), LEVEL_CAMERA_AXES, *self.CAMERA))
+    def test_a_lying_person_is_turned_by_their_yaw(self):
+        # C8: 1.8 m along the body, 0.6 m across, not a 1.8 m square
+        u0, _, u1, _ = self.box({'posture': 'lying'}, (0.0, 0.0, 4.0))
+        u0_turned, _, u1_turned, _ = self.box({'posture': 'lying', 'yaw': math.pi / 2}, (0.0, 0.0, 4.0))
+        self.assertGreater(u1 - u0, 2.5 * (u1_turned - u0_turned))  # across the view, then along it
+
+    def test_the_box_is_cut_to_the_image_and_none_without_any_part_in_it(self):
+        u0, v0, u1, v1 = self.box({}, (0.0, 0.0, 0.6))  # near: larger than the image
+        self.assertEqual((0.0, 0.0, 640.0, 480.0), (u0, v0, u1, v1))
+        self.assertIsNone(self.box({}, (0.0, 0.0, -2.0)))  # behind the camera
+        self.assertIsNone(self.box({}, (0.0, -4.0, 3.0)))  # C2: all of it above the image
 
 
 if __name__ == '__main__':

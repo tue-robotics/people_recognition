@@ -7,7 +7,8 @@ import os
 import rospy
 import tf2_ros
 import yaml
-from tf.transformations import quaternion_from_euler, quaternion_matrix
+from gazebo_msgs.srv import GetModelState
+from tf.transformations import euler_from_quaternion, quaternion_from_euler, quaternion_matrix
 from visualization_msgs.msg import MarkerArray
 import random
 
@@ -18,8 +19,8 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 from image_recognition_msgs.msg import Recognition
 from sensor_msgs.msg import RegionOfInterest
 
-from people_recognition_3d.sim_people import LEVEL_CAMERA_AXES, people_in_view, person_image_points, tan_half_fov, \
-    world_axes_in_camera
+from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_VERTICAL_FOV, people_in_view, people_of_world, \
+    person_image_box, tan_half_fov, world_axes_in_camera
 
 
 class DummyPeopleRecognition3DNode:
@@ -36,7 +37,8 @@ class DummyPeopleRecognition3DNode:
         self._max_range = rospy.get_param('~max_range', 6.0)
         self._tf_buffer = tf2_ros.Buffer()
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer)
-        self._load_world_people(rospy.get_param('~world_people_file', ''))
+        self._modelled_people = self._load_world_people(rospy.get_param('~world_objects_file', ''))
+        self._model_state = rospy.ServiceProxy('/gazebo/get_model_state', GetModelState)
 
         rospy.loginfo("PeopleRecognition3DNode initialized:")
 
@@ -73,16 +75,18 @@ class DummyPeopleRecognition3DNode:
         return person
 
     @staticmethod
-    def _fixed_person3d(rgb, spec, camera_info=None, axes=LEVEL_CAMERA_AXES):
+    def _fixed_person3d(rgb, spec, camera_info=None, axes=None):
         """
-        A person from the ~people parameter, the same on every call, so that a test knows who HERO sees.
+        A person as people recognition reports them, the same on every call, so that a test knows who HERO sees.
 
         Example: {'name': '', 'posture': 'sitting', 'tags': ['LWaving'], 'shirt_colors': ['red'], 'x': 0.5, 'z': 2.0}
         is an unknown person (no name), sitting and raising the left arm, in a red shirt, 2 m in front of the camera
         and 0.5 m to the right in the image.
 
-        With the camera info, the person's body parts are the corners of the box around them in the image (as the
-        real detector's keypoints span the person), so that the world model keeps their picture for the VLM.
+        With the camera info and the world's axes (a person of the world, seen), the person's body parts are the
+        corners of the box around them in the image (as the real detector's keypoints span the person), so that the
+        world model keeps their picture for the VLM. A person given in the camera frame (~people) is not in Gazebo, so
+        the camera does not show them: they get no picture.
         """
         person = Person3D()
         person.header = rgb.header
@@ -98,27 +102,51 @@ class DummyPeopleRecognition3DNode:
         person.face.roi = RegionOfInterest(width=200, height=200)
         person.pointing_pose = Pose(position=person.position,
                                     orientation=Quaternion(*quaternion_from_euler(0, 0, math.pi / 2)))
-        if camera_info is not None and camera_info.K[0]:
-            k = camera_info.K
+        if camera_info is not None and axes is not None and camera_info.K[0]:
             centre = (person.position.x, person.position.y, person.position.z)
-            for u, v in person_image_points(spec, centre, axes, k[0], k[4], k[2], k[5]):
-                u = int(round(min(max(u, 0), camera_info.width - 1)))
-                v = int(round(min(max(v, 0), camera_info.height - 1)))
-                person.body_parts_pose.append(Recognition(roi=RegionOfInterest(x_offset=u, y_offset=v)))
+            # The colour image's size: the box is in its pixels (camera_info is the depth camera's, registered to it)
+            box = person_image_box(spec, centre, axes, camera_info, rgb.width or camera_info.width,
+                                   rgb.height or camera_info.height)
+            for u, v in ([box[:2], box[2:]] if box else []):
+                person.body_parts_pose.append(Recognition(roi=RegionOfInterest(x_offset=int(u), y_offset=int(v))))
         return person
 
     @staticmethod
     def _load_world_people(path):
         """
-        Put the people of the world's file (e.g. hero_bringup/parameters/simulator/worlds/impuls/people.yaml) on
-        ~world_people, unless that is set already. A world without the file keeps the random people.
+        The people of the world's objects file (e.g. hero_bringup/parameters/simulator/worlds/impuls/objects_sdf.yaml):
+        its models marked with `person` (sim_people.people_of_world). A world without any keeps the random people.
         """
-        if not path or not os.path.isfile(path) or rospy.has_param('~world_people'):
-            return
+        if not path or not os.path.isfile(path):
+            return []
         with open(path) as f:
-            people = yaml.safe_load(f) or []
-        rospy.set_param('~world_people', people)
-        rospy.loginfo("{} people at fixed places in the world, from {}".format(len(people), path))
+            people = people_of_world(yaml.safe_load(f))
+        rospy.loginfo("{} people in the world, from {}".format(len(people), path))
+        return people
+
+    def _world_people(self):
+        """
+        The world's people where Gazebo has their models now (a pushed model is followed; the objects file's place
+        when Gazebo cannot tell), and the people of ~world_people, which have no model (for a test); None when there
+        are neither, then the node reports random people.
+        """
+        injected = rospy.get_param('~world_people', None)
+        if not self._modelled_people and injected is None:
+            return None
+        people = []
+        for person in self._modelled_people:
+            try:
+                state = self._model_state(model_name=person['id'])
+            except rospy.ServiceException as e:
+                rospy.logwarn_throttle(60, "No pose of {} from Gazebo, its place in the world file: {}".format(
+                    person['id'], e))
+                state = None
+            if state is not None and state.success:
+                q = state.pose.orientation
+                person = dict(person, x=state.pose.position.x, y=state.pose.position.y,
+                              yaw=euler_from_quaternion([q.x, q.y, q.z, q.w])[2])
+            people.append(person)
+        return people + list(injected or [])
 
     def _world_people_in_view(self, req, world_people):
         """The people of ~world_people in front of the camera, at their place in the camera frame"""
@@ -136,6 +164,7 @@ class DummyPeopleRecognition3DNode:
         rotation = quaternion_matrix([q.x, q.y, q.z, q.w])[:3, :3]
         info = req.camera_info_depth
         seen = people_in_view(world_people, rotation, [t.x, t.y, t.z], tan_half_fov(info.width, info.K[0]),
+                              tan_half_fov(info.height, info.K[4], DEFAULT_TAN_HALF_VERTICAL_FOV),
                               max_range=self._max_range)
         axes = world_axes_in_camera(rotation)
         return [self._fixed_person3d(req.image_rgb, dict(person, x=x, y=y, z=z), info, axes)
@@ -155,11 +184,10 @@ class DummyPeopleRecognition3DNode:
         #   rosparam set <node>/people "[{name: '', posture: sitting, tags: [LWaving], shirt_colors: [red], z: 2.0}]"
         fixed = rospy.get_param('~people', None)
         if fixed is not None:
-            return RecognizePeople3DResponse(people=[self._fixed_person3d(req.image_rgb, spec, req.camera_info_depth)
-                                                     for spec in fixed])
-        # People at fixed places in the world, only while they are in front of the camera:
-        #   rosparam set <node>/world_people "[{x: 12.25, y: 2.2, posture: standing, tags: [LWaving]}]"
-        world_people = rospy.get_param('~world_people', None)
+            return RecognizePeople3DResponse(people=[self._fixed_person3d(req.image_rgb, spec) for spec in fixed])
+        # The world's people (its person models), only while they are in front of the camera; a test can add people
+        # without a model: rosparam set <node>/world_people "[{x: 12.25, y: 2.2, posture: standing, tags: [LWaving]}]"
+        world_people = self._world_people()
         if world_people is not None:
             return RecognizePeople3DResponse(people=self._world_people_in_view(req, world_people))
 
