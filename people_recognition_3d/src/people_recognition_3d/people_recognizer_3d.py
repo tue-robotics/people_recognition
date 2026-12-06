@@ -88,6 +88,21 @@ def get_frame_from_vector(x_vector,
     return kdl.Frame(rotation, translation)
 
 
+def trusted_body_parts(body_parts, threshold: float):
+    """
+    The body parts (2D keypoints) whose probability reaches the threshold, as the skeleton keeps them: what a person's
+    body_parts_pose gives on, so that the box around a person (their picture in ED) is not stretched by guessed parts.
+
+    Example: trusted_body_parts([nose with p 0.9, left wrist with p 0.1], 0.5) -> [nose]
+
+    :param body_parts: image_recognition_msgs/Recognition per keypoint, with one label and its probability
+    :param threshold: the lowest probability kept (the recognizer's probability_threshold)
+    :return: the body parts at or above the threshold, in their order
+    """
+    return [part for part in body_parts if part.categorical_distribution.probabilities
+            and part.categorical_distribution.probabilities[0].probability >= threshold]
+
+
 def posture_from_tags(tags: List[str], skeleton) -> str:
     """
     The posture of a person from the tags of get_person_tags: 'lying' or 'sitting' when a knee says so, 'standing'
@@ -346,7 +361,7 @@ class PeopleRecognizer3D(object):
                 posture=person2d.posture or posture_from_tags(tags, skeleton),
                 emotion=person2d.emotion,
                 shirt_colors=person2d.shirt_colors,
-                body_parts_pose=person2d.body_parts,
+                body_parts_pose=trusted_body_parts(person2d.body_parts, self._threshold),
                 position=point3d,
                 tags=tags,
                 face=person2d.face
