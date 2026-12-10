@@ -77,6 +77,8 @@ class TestDummyPeople(unittest.TestCase):
         self.assertEqual(2, len(seen.body_parts_pose))  # the box's corners, inside the image
         self.assertTrue(all(0 <= p.roi.x_offset <= 640 and 0 <= p.roi.y_offset <= 480 for p in seen.body_parts_pose))
         self.assertEqual([], Node._fixed_person3d(rgb, person).body_parts_pose)  # C5: ~people, not in Gazebo
+        # C9: a camera info without calibration (all zeros) gives no picture, not a division by zero
+        self.assertEqual([], Node._fixed_person3d(rgb, person, CameraInfo(), level).body_parts_pose)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import numpy as np
 from sensor_msgs.msg import CameraInfo
 
 from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_FOV, LEVEL_CAMERA_AXES, people_in_view, \
-    people_of_world, person_image_box, tan_half_fov, world_axes_in_camera
+    people_of_world, person_image_box, tan_half_fov, world_axes_in_camera, _in_front
 
 # world -> camera: x_cam = -y_world, y_cam = -(z_world - 1), z_cam = x_world
 ROTATION = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
@@ -100,6 +100,39 @@ class TestPersonImageBox(unittest.TestCase):
         u0, _, u1, _ = self.box({'posture': 'lying'}, (0.0, 0.0, 4.0))
         u0_turned, _, u1_turned, _ = self.box({'posture': 'lying', 'yaw': math.pi / 2}, (0.0, 0.0, 4.0))
         self.assertGreater(u1 - u0, 2.5 * (u1_turned - u0_turned))  # across the view, then along it
+
+    def test_a_person_right_in_front_of_the_camera_fills_the_image(self):
+        """Regression (review C8b): corners nearer than 0.1 m were dropped, so the box shrank to the far side of the
+        person; the edges are now cut at 0.1 m, where the person is wider than the image"""
+        self.assertEqual((0.0, 0.0, 640.0, 480.0), self.box({}, (0.0, 0.0, 0.35)))
+
+    def test_the_part_in_front_keeps_every_edge_cut_at_the_depth_limit(self):
+        """Regression (9b): a cut point computed at 0.1 m can round to just under it and was then dropped; an edge from
+        0.5 m behind to 0.65 m in front of the camera is such a case"""
+        corners = {(i, j, k): np.array([float(j), float(k), (-0.5, 0.65)[i]]) for i in (0, 1) for j in (0, 1)
+                   for k in (0, 1)}
+        points = _in_front(corners)
+        self.assertEqual(8, len(points))  # the 4 far corners and the 4 edges cut
+        self.assertEqual([0.1] * 4, sorted(p[2] for p in points)[:4])
+
+    def test_a_tilted_camera_sees_the_box_of_the_corners_it_projects(self):
+        """C9: the camera 1 m above the floor looks 20 degrees down; the box is that of the person's 8 corners projected
+        with the full rotation (u = 320 + 500 x / z, v = 240 + 500 y / z)"""
+        a = math.radians(20)
+        pitch = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+        rotation = pitch.dot(ROTATION)
+        camera = np.array([0.0, 0.0, 1.0])
+        person = {'x': 3.0, 'y': 0.0, 'posture': 'standing'}
+        centre = rotation.dot(np.array([3.0, 0.0, 1.0]) - camera)
+        corners = [rotation.dot(np.array([3.0 + dx, dy, z]) - camera) for dx in (-0.3, 0.3) for dy in (-0.3, 0.3)
+                   for z in (0.0, 1.8)]
+        us = [320 + 500 * x / z for x, _, z in corners]
+        vs = [240 + 500 * y / z for _, y, z in corners]
+        expected = (max(0.0, min(us)), max(0.0, min(vs)), min(640.0, max(us)), min(480.0, max(vs)))
+        box = self.box(person, centre, world_axes_in_camera(rotation))
+        for got, want in zip(box, expected):
+            self.assertAlmostEqual(want, got)
+        self.assertLess(box[1], self.box(person, (0.0, 0.0, 3.0))[1] - 50)  # looking down: the person is higher up
 
     def test_the_box_is_cut_to_the_image_and_none_without_any_part_in_it(self):
         u0, v0, u1, v1 = self.box({}, (0.0, 0.0, 0.6))  # near: larger than the image

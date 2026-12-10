@@ -125,15 +125,38 @@ def person_image_box(person, centre, axes, camera_info, width, height):
     yaw = float(person.get('yaw', 0.0))
     along = math.cos(yaw) * east + math.sin(yaw) * north
     across = -math.sin(yaw) * east + math.cos(yaw) * north
-    pixels = []
-    for da in (-along_size / 2.0, along_size / 2.0):
-        for dc in (-across_size / 2.0, across_size / 2.0):
-            for dz in (-centre_height, tall - centre_height):
-                corner = np.asarray(centre, dtype=float) + da * along + dc * across + dz * up
-                if corner[2] >= MIN_PROJECTED_DEPTH:
-                    pixels.append(camera.project3dToPixel(corner))
+    centre = np.asarray(centre, dtype=float)
+    corners = {(i, j, k): centre + da * along + dc * across + dz * up
+               for i, da in enumerate((-along_size / 2.0, along_size / 2.0))
+               for j, dc in enumerate((-across_size / 2.0, across_size / 2.0))
+               for k, dz in enumerate((-centre_height, tall - centre_height))}
+    pixels = [camera.project3dToPixel(point) for point in _in_front(corners)]
     if not pixels:
         return None
     us, vs = zip(*pixels)
     box = (max(0.0, min(us)), max(0.0, min(vs)), min(float(width), max(us)), min(float(height), max(vs)))
     return box if box[0] < box[2] and box[1] < box[3] else None
+
+
+def _in_front(corners):
+    """
+    The points that bound the part of a box at least MIN_PROJECTED_DEPTH in front of the camera: its corners there, and
+    every edge that crosses that depth cut at it. A box partly behind the camera then projects to the part in front of
+    it, which near the camera fills more of the image than its far side alone; a point behind the camera would project
+    mirrored.
+
+    Example: an edge from 0.05 m to 0.65 m ahead gives its far end and its point at exactly 0.1 m
+
+    :param corners: dict (i, j, k) -> corner in the camera frame, i, j, k in (0, 1): neighbours differ in one index
+    :return: list of points, each at a depth of at least MIN_PROJECTED_DEPTH
+    """
+    points = [corner for corner in corners.values() if corner[2] >= MIN_PROJECTED_DEPTH]
+    for key, a in corners.items():
+        for axis in range(3):
+            if key[axis] == 0:
+                b = corners[tuple(1 if n == axis else v for n, v in enumerate(key))]
+                if (a[2] - MIN_PROJECTED_DEPTH) * (b[2] - MIN_PROJECTED_DEPTH) < 0:
+                    cut = a + (b - a) * (MIN_PROJECTED_DEPTH - a[2]) / (b[2] - a[2])
+                    cut[2] = MIN_PROJECTED_DEPTH  # exactly: rounding puts it just in front or just behind
+                    points.append(cut)
+    return points
