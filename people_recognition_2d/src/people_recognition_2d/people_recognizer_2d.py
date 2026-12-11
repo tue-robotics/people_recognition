@@ -236,6 +236,25 @@ class PeopleRecognizer2D(object):
         rospy.logdebug("face_roi: {}, shirt_roi: {}, img.shape: {}".format(face_roi, shirt_roi, image_shape))
         return shirt_roi
 
+    def _shirt_colors(self, image, face_roi):
+        """
+        The colours of the shirt below a face, by the colour extractor, most dominant first.
+
+        Example: a person in a red shirt -> ['red', 'black', 'white']; the colour extractor's request failed -> None
+
+        :param image: the camera image (OpenCV)
+        :param face_roi: RegionOfInterest of the face
+        :return: list of colour names, or None when the colour extractor failed (not the same as no colours)
+        """
+        shirt_roi = PeopleRecognizer2D._shirt_roi_from_face_roi(face_roi, image.shape)
+        shirt_image_msg = self._bridge.cv2_to_imgmsg(PeopleRecognizer2D._image_from_roi(image, shirt_roi))
+        try:
+            response = _get_service_response(self._color_extractor_srv, shirt_image_msg)
+        except ServiceException as e:
+            rospy.logerr("Color extractor service request failed: {}".format(e))
+            return None
+        return [p.label for p in response.recognitions[0].categorical_distribution.probabilities]
+
     def recognize(self, image_msg):
         assert isinstance(image_msg, Image)
         image = self._bridge.imgmsg_to_cv2(image_msg)
@@ -281,19 +300,7 @@ class PeopleRecognizer2D(object):
         # Color Extractor service call
         if self._enable_shirt_color_extraction:
             rospy.loginfo("_get_color_extractor...")
-            shirt_colors_array = []
-            for r in face_recognitions:
-                shirt_roi = PeopleRecognizer2D._shirt_roi_from_face_roi(r.roi, image.shape)
-                shirt_image_msg = self._bridge.cv2_to_imgmsg(PeopleRecognizer2D._image_from_roi(image, shirt_roi))
-                try:
-                    color_extractor_response = _get_service_response(self._color_extractor_srv, shirt_image_msg)
-                except ServiceException as e:
-                    rospy.logerr("Color extractor service request failed: {}".format(e))
-                    shirt_colors = []
-                else:
-                    shirt_colors = [p.label for p in
-                                    color_extractor_response.recognitions[0].categorical_distribution.probabilities]
-                shirt_colors_array.append(shirt_colors)
+            shirt_colors_array = [self._shirt_colors(image, r.roi) for r in face_recognitions]
         else:
             shirt_colors_array = [[]] * len(face_recognitions)
 
@@ -305,7 +312,7 @@ class PeopleRecognizer2D(object):
                                                                                            face_recognitions):
 
             temp_label = PeopleRecognizer2D._face_properties_to_label(face_properties) + \
-                         PeopleRecognizer2D._shirt_colors_to_label(shirt_colors)
+                         PeopleRecognizer2D._shirt_colors_to_label(shirt_colors or [])
 
             if face_label:
                 image_annotations.append(face_label + " " + temp_label)
@@ -316,7 +323,8 @@ class PeopleRecognizer2D(object):
                                    age=face_properties.age,
                                    gender=face_properties.gender,
                                    gender_confidence=face_properties.gender_confidence,
-                                   shirt_colors=shirt_colors,
+                                   shirt_colors=shirt_colors or [],
+                                   failed_properties=["shirt_colors"] if shirt_colors is None else [],
                                    body_parts=body_parts,
                                    face=face_recognition))
 

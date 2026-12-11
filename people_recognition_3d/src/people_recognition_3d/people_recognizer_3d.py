@@ -361,6 +361,7 @@ class PeopleRecognizer3D(object):
                 posture=person2d.posture or posture_from_tags(tags, skeleton),
                 emotion=person2d.emotion,
                 shirt_colors=person2d.shirt_colors,
+                failed_properties=person2d.failed_properties,
                 body_parts_pose=trusted_body_parts(person2d.body_parts, self._threshold),
                 position=point3d,
                 tags=tags,

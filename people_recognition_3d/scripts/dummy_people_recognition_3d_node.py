@@ -81,7 +81,8 @@ class DummyPeopleRecognition3DNode:
 
         Example: {'name': '', 'posture': 'sitting', 'tags': ['LWaving'], 'shirt_colors': ['red'], 'x': 0.5, 'z': 2.0}
         is an unknown person (no name), sitting and raising the left arm, in a red shirt, 2 m in front of the camera
-        and 0.5 m to the right in the image.
+        and 0.5 m to the right in the image. 'failed_properties': ['shirt_colors'] reports the colour extractor
+        failing for them.
 
         With the camera info and the world's axes (a person of the world, seen), the person's body parts are the
         corners of the box around them in the image (as the real detector's keypoints span the person), so that the
@@ -97,6 +98,7 @@ class DummyPeopleRecognition3DNode:
         person.posture = spec.get('posture', 'standing')
         person.emotion = 'happy'
         person.shirt_colors = list(spec.get('shirt_colors', []))
+        person.failed_properties = list(spec.get('failed_properties', []))
         person.tags = list(spec.get('tags', []))
         person.position = Point(x=float(spec.get('x', 0.0)), y=float(spec.get('y', 0.0)), z=float(spec.get('z', 2.0)))
         person.face.roi = RegionOfInterest(width=200, height=200)

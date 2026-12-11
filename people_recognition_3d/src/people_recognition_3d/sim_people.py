@@ -13,7 +13,8 @@ parameters/simulator/worlds/impuls/objects_sdf.yaml) marks with how the people p
 
 so that what is reported and what the camera shows (the model) are written in one place. A person is a dict: x, y and
 yaw in the world frame, posture, tags, shirt_colors, name (empty for someone HERO does not know), and optionally the
-height of their centre above the floor. Walls and furniture do not hide anyone.
+height of their centre above the floor and failed_properties (what a failing module of the pipeline did not measure,
+e.g. [shirt_colors], to test that failure). Walls and furniture do not hide anyone.
 """
 import math
 

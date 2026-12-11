@@ -80,6 +80,12 @@ class TestDummyPeople(unittest.TestCase):
         # C9: a camera info without calibration (all zeros) gives no picture, not a division by zero
         self.assertEqual([], Node._fixed_person3d(rgb, person, CameraInfo(), level).body_parts_pose)
 
+    def test_a_failing_colour_extractor_can_be_simulated(self):
+        person = {"posture": "standing", "shirt_colors": ["white"]}
+        self.assertEqual([], Node._fixed_person3d(Image(), person).failed_properties)
+        failing = Node._fixed_person3d(Image(), dict(person, shirt_colors=[], failed_properties=["shirt_colors"]))
+        self.assertEqual((["shirt_colors"], []), (failing.failed_properties, failing.shirt_colors))
+
 
 if __name__ == "__main__":
     unittest.main()
