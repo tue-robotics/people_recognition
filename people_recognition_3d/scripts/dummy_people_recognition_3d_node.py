@@ -1,30 +1,30 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
-# ROS modules
 import math
-
-import rospy
-from tf.transformations import quaternion_from_euler
-from visualization_msgs.msg import MarkerArray
 import random
 
-# People recognition 3D modules
-from people_recognition_msgs.msg import Person3D, People3D
-from people_recognition_msgs.srv import RecognizePeople3D, RecognizePeople3DResponse
 from geometry_msgs.msg import Point, Pose, Quaternion
+from people_recognition_interfaces.msg import Person3D
+from people_recognition_interfaces.srv import RecognizePeople3D
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
 from sensor_msgs.msg import RegionOfInterest
 
 
-class DummyPeopleRecognition3DNode:
-    def __init__(self, prompt):
-        self._recognize_people_3d_srv = rospy.Service('detect_people_3d',
-                RecognizePeople3D,
-                self._recognize_people_3d_srv)
+class DummyPeopleRecognition3DNode(Node):
+    def __init__(self):
+        super().__init__('people_recognition_3d')
+        self._prompt = self.declare_parameter('prompt', False).value
+        if self._prompt:
+            self.get_logger().warning("{} will ask for persons to be 'found'".format(self.get_name()))
 
-        self._prompt = prompt
         self._counter = 0
+        self._recognize_people_3d_srv = self.create_service(RecognizePeople3D,
+                                                            'detect_people_3d',
+                                                            self._recognize_people_3d_srv)
 
-        rospy.loginfo("PeopleRecognition3DNode initialized:")
+        self.get_logger().info("PeopleRecognition3DNode initialized")
 
     def _generate_dummy_person3d(self, rgb, depth, cam_info, name=None):
         person = Person3D()
@@ -43,49 +43,59 @@ class DummyPeopleRecognition3DNode:
         person.position = Point()
         person.face.roi = RegionOfInterest(width=200, height=200)
 
-        xs = [-2, -1, -0.5, 0.5, 1, 2]
+        xs = [-2.0, -1.0, -0.5, 0.5, 1.0, 2.0]
         random.shuffle(xs)
         person.position.x = xs.pop()
 
-        zs = [0.5, 1, 2, 3]
+        zs = [0.5, 1.0, 2.0, 3.0]
         random.shuffle(zs)
         person.position.z = zs.pop()
 
+        # Rotation of pi/2 around z
         person.pointing_pose = Pose(
             position=person.position,
-            orientation=Quaternion(*quaternion_from_euler(0, 0, math.pi / 2))
+            orientation=Quaternion(z=math.sin(math.pi / 4), w=math.cos(math.pi / 4))
         )
 
         return person
 
-    def _recognize_people_3d_srv(self, req):
+    def _recognize_people_3d_srv(self, request, response):
         """
         Callback when the RecognizePeople3D service is called
 
-        :param req: RecognizePeople3DRequest (with .image_rgb, .image_depth and
+        :param request: RecognizePeople3D.Request (with .image_rgb, .image_depth and
             .camera_info_depth attributes)
-        :return: RecognizePeople3DResponse (with a .people attribute)
+        :param response: RecognizePeople3D.Response (with .success, .message and .people attributes)
+        :return: the response
         """
-        # Convert to opencv images
-        rospy.loginfo("Detecting people in 3D from incoming RGB-D image")
+        self.get_logger().info("Detecting people in 3D from incoming RGB-D image")
         if self._prompt:
-            names_str = raw_input("Please enter the names of the people the robot should see, comma-separated: ")
+            names_str = input("Please enter the names of the people the robot should see, comma-separated: ")
             names = [name.strip() for name in names_str.split(",")]
         else:
             names = [""] * random.randint(0, 2)  # Randomly insert 0, 1, 2 people without a name
 
-        people3d = [self._generate_dummy_person3d(req.image_rgb,
-                                                  req.image_depth,
-                                                  req.camera_info_depth,
-                                                  name) for name in names]
+        response.people = [self._generate_dummy_person3d(request.image_rgb,
+                                                         request.image_depth,
+                                                         request.camera_info_depth,
+                                                         name) for name in names]
+        response.success = True
+        return response
 
-        return RecognizePeople3DResponse(people=people3d)
+
+def main():
+    rclpy.init()
+    try:
+        node = DummyPeopleRecognition3DNode()
+        try:
+            rclpy.spin(node)
+        finally:
+            node.destroy_node()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
-    rospy.init_node('people_recognition_3d')
-    prompt = rospy.get_param('~prompt', False)
-    if prompt:
-        rospy.logwarn("{} will ask for persons to be 'found'".format(rospy.get_name()))
-    node = DummyPeopleRecognition3DNode(prompt)
-    rospy.spin()
+    main()

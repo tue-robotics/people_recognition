@@ -1,72 +1,97 @@
 # Python modules
 import copy
+import math
 import time
 
-import math
 # ROS modules
-import rospy
 from cv_bridge import CvBridge
-from image_recognition_msgs.msg import Recognition, FaceProperties
-from image_recognition_msgs.srv import Recognize, GetFaceProperties
+from image_recognition_interfaces.msg import FaceProperties, Recognition
+from image_recognition_interfaces.srv import GetFaceProperties, Recognize
 # Image recognition repository modules
 from image_recognition_util import image_writer
 # People recognition repository modules
-from people_recognition_msgs.msg import Person2D
-from rospy import ServiceException
+from people_recognition_interfaces.msg import Person2D
+import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from sensor_msgs.msg import Image, RegionOfInterest
 
 
-def _get_and_wait_for_service(srv_name, srv_class):
+def _get_and_wait_for_service(node, srv_name, srv_class, callback_group):
     """
-    Function to start and wait for dependent service
+    Function to create a client for a dependent service and wait for it
 
+    :param: node: Node that owns the client
     :param: srv_name: Service name
     :param: srv_class: Service class
-    :return: started ServiceProxy object
+    :param: callback_group: Callback group of the client, it must not be the group of the caller
+    :return: client that is ready
     """
-    service = rospy.ServiceProxy('{}'.format(srv_name), srv_class)
-    rospy.loginfo("Waiting for service {} ...".format(service.resolved_name))
-    service.wait_for_service()
-    return service
+    client = node.create_client(srv_class, srv_name, callback_group=callback_group)
+    node.get_logger().info("Waiting for service {} ...".format(client.srv_name))
+    while not client.wait_for_service(timeout_sec=5.0):
+        if not rclpy.ok():
+            raise RuntimeError("Shutdown while waiting for service {}".format(client.srv_name))
+        node.get_logger().info("Still waiting for service {} ...".format(client.srv_name))
+    return client
 
 
-def _get_service_response(srv, args):
+def _get_service_response(node, client, request, timeout_sec):
     """
     Method to get service response with checks
 
-    :param: srv: service
-    :param: args: Input arguments of the service request
+    The node must be spun by a multi-threaded executor, else this call deadlocks.
+
+    :param: node: Node that owns the client
+    :param: client: service client
+    :param: request: service request
+    :param: timeout_sec: how long to wait for the response, in seconds
     :return: response
+    :raises RuntimeError: when the service gives no response in time
     """
-    try:
-        response = srv(args)
-    except Exception as e:
-        rospy.logwarn("{} service call failed: {}".format(srv.resolved_name, e))
-        raise
-    else:
-        return response
+    response = client.call(request, timeout_sec=timeout_sec)
+    if response is None:
+        message = "{} did not answer within {} seconds".format(client.srv_name, timeout_sec)
+        node.get_logger().warning(message)
+        raise RuntimeError(message)
+    return response
 
 
 class PeopleRecognizer2D(object):
-    def __init__(self, pose_estimation_srv_name, face_recognition_srv_name,
+    def __init__(self, node, pose_estimation_srv_name, face_recognition_srv_name,
                  face_properties_srv_name, color_extractor_srv_name,
-                 enable_age_gender_detection, enable_shirt_color_extraction):
+                 enable_age_gender_detection, enable_shirt_color_extraction, service_timeout=30.0):
+        """
+        :param: node: Node used for the service clients and logging. It must be spun by a
+            multi-threaded executor, because recognize() waits for service responses.
+        :param: service_timeout: how long to wait for each dependent service, in seconds
+        """
+        self._node = node
+        self._service_timeout = service_timeout
+        self._logger = node.get_logger()
+        # Responses must be handled while a callback of the node waits in recognize()
+        self._client_callback_group = MutuallyExclusiveCallbackGroup()
 
-        self._pose_estimation_srv = _get_and_wait_for_service(pose_estimation_srv_name, Recognize)
-        self._face_recognition_srv = _get_and_wait_for_service(face_recognition_srv_name, Recognize)
+        self._pose_estimation_srv = self._create_client(pose_estimation_srv_name, Recognize)
+        self._face_recognition_srv = self._create_client(face_recognition_srv_name, Recognize)
 
         self._enable_age_gender_detection = enable_age_gender_detection
         self._enable_shirt_color_extraction = enable_shirt_color_extraction
 
         if self._enable_age_gender_detection:
-            self._face_properties_srv = _get_and_wait_for_service(face_properties_srv_name, GetFaceProperties)
+            self._face_properties_srv = self._create_client(face_properties_srv_name, GetFaceProperties)
 
         if self._enable_shirt_color_extraction:
-            self._color_extractor_srv = _get_and_wait_for_service(color_extractor_srv_name, Recognize)
+            self._color_extractor_srv = self._create_client(color_extractor_srv_name, Recognize)
 
         self._bridge = CvBridge()
 
-        rospy.loginfo("People recognizer 2D initialized")
+        self._logger.info("People recognizer 2D initialized")
+
+    def _create_client(self, srv_name, srv_class):
+        return _get_and_wait_for_service(self._node, srv_name, srv_class, self._client_callback_group)
+
+    def _call(self, client, request):
+        return _get_service_response(self._node, client, request, self._service_timeout)
 
     @staticmethod
     def _get_recognitions_with_label(label, recognitions):
@@ -233,23 +258,31 @@ class PeopleRecognizer2D(object):
         shirt_roi.width = max(face_roi.width, 5)
         shirt_roi.y_offset += int(face_roi.height * 1.5)
         shirt_roi.y_offset = min(shirt_roi.y_offset, image_shape[0] - shirt_roi.height)
-        rospy.logdebug("face_roi: {}, shirt_roi: {}, img.shape: {}".format(face_roi, shirt_roi, image_shape))
         return shirt_roi
 
     def recognize(self, image_msg):
+        """
+        Recognize the people in an image
+
+        :param: image_msg: RGB image
+        :return: (people, annotated cv image, warnings): warnings lists what was left out of the people,
+            e.g. shirt colors when the color extractor failed
+        :raises RuntimeError: when the people cannot be recognized, e.g. a dependent service did not answer
+        """
         assert isinstance(image_msg, Image)
         image = self._bridge.imgmsg_to_cv2(image_msg)
 
         image_annotations = []
         people = []
+        warnings = []
 
         # Pose estimation and face recognition service calls
-        rospy.loginfo("Starting pose and face recognition...")
+        self._logger.info("Starting pose and face recognition...")
         start_recognize = time.time()
-        pose_estimation_response = _get_service_response(self._pose_estimation_srv, image_msg)
-        face_recognition_response = _get_service_response(self._face_recognition_srv, image_msg)
-        rospy.logdebug("Recognize took %.4f seconds", time.time() - start_recognize)
-        rospy.loginfo("_get_face_rois_ids_pose_estimation...")
+        pose_estimation_response = self._call(self._pose_estimation_srv, Recognize.Request(image=image_msg))
+        face_recognition_response = self._call(self._face_recognition_srv, Recognize.Request(image=image_msg))
+        self._logger.debug("Recognize took {:.4f} seconds".format(time.time() - start_recognize))
+        self._logger.info("_get_face_rois_ids_pose_estimation...")
 
         # Extract face ROIs and their corresponding group ids from recognitions of pose estimation
         pose_estimation_face_rois, pose_estimation_face_group_ids = PeopleRecognizer2D._get_face_rois_ids_pose_estimation(
@@ -270,29 +303,41 @@ class PeopleRecognizer2D(object):
 
         # Face properties service call
         if self._enable_age_gender_detection:
-            rospy.loginfo("_get_face_properties...")
+            self._logger.info("_get_face_properties...")
             face_image_msg_array = [self._bridge.cv2_to_imgmsg(PeopleRecognizer2D._image_from_roi(image, r.roi), "bgr8") for
                                     r in face_recognitions]
-            face_properties_response = _get_service_response(self._face_properties_srv, face_image_msg_array)
+            face_properties_response = self._call(
+                self._face_properties_srv, GetFaceProperties.Request(face_image_array=face_image_msg_array))
             face_properties_array = face_properties_response.properties_array
+            # Fewer properties than faces would silently drop people, which looks like nobody is there
+            if len(face_properties_array) != len(face_recognitions):
+                raise RuntimeError("{} gave properties of {} faces, asked for {}".format(
+                    self._face_properties_srv.srv_name, len(face_properties_array), len(face_recognitions)))
         else:
             face_properties_array = [FaceProperties()] * len(face_recognitions)
 
         # Color Extractor service call
         if self._enable_shirt_color_extraction:
-            rospy.loginfo("_get_color_extractor...")
+            self._logger.info("_get_color_extractor...")
             shirt_colors_array = []
             for r in face_recognitions:
                 shirt_roi = PeopleRecognizer2D._shirt_roi_from_face_roi(r.roi, image.shape)
                 shirt_image_msg = self._bridge.cv2_to_imgmsg(PeopleRecognizer2D._image_from_roi(image, shirt_roi))
                 try:
-                    color_extractor_response = _get_service_response(self._color_extractor_srv, shirt_image_msg)
-                except ServiceException as e:
-                    rospy.logerr("Color extractor service request failed: {}".format(e))
+                    color_extractor_response = self._call(self._color_extractor_srv,
+                                                          Recognize.Request(image=shirt_image_msg))
+                except RuntimeError as e:
+                    self._logger.error("Color extractor service request failed: {}".format(e))
+                    warnings.append("shirt colors unavailable: {}".format(e))
                     shirt_colors = []
                 else:
-                    shirt_colors = [p.label for p in
-                                    color_extractor_response.recognitions[0].categorical_distribution.probabilities]
+                    if color_extractor_response.recognitions:
+                        shirt_colors = [p.label for p in
+                                        color_extractor_response.recognitions[0].categorical_distribution.probabilities]
+                    else:
+                        warnings.append("shirt colors unavailable: {} found no colors".format(
+                            self._color_extractor_srv.srv_name))
+                        shirt_colors = []
                 shirt_colors_array.append(shirt_colors)
         else:
             shirt_colors_array = [[]] * len(face_recognitions)
@@ -312,7 +357,7 @@ class PeopleRecognizer2D(object):
             else:
                 image_annotations.append(temp_label)
 
-            people.append(Person2D(name=face_label,
+            people.append(Person2D(name=face_label or "",
                                    age=face_properties.age,
                                    gender=face_properties.gender,
                                    gender_confidence=face_properties.gender_confidence,
@@ -324,4 +369,5 @@ class PeopleRecognizer2D(object):
                                                        recognitions=face_recognitions,
                                                        labels=image_annotations)
 
-        return people, cv_image
+        # One warning per kind of failure, not one per person
+        return people, cv_image, list(dict.fromkeys(warnings))

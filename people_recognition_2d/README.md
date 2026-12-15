@@ -2,40 +2,48 @@
 Node for people recognition in 2D. Defined as a service and not a publisher/subscriber.
 
 ## Custom dependencies
-- [image_recognition_pose_estimation](https://github.com/tue-robotics/image_recognition/tree/master/image_recognition_pose_estimation)
-- [image_recognition_face_recognition](https://github.com/tue-robotics/image_recognition/tree/master/image_recognition_pose_estimation)
-- [image_recognition_age_gender](https://github.com/tue-robotics/image_recognition/tree/master/image_recognition_age_gender)
-- [image_recognition_color_extractor](https://github.com/tue-robotics/image_recognition/tree/master/image_recognition_color_extractor)
-- [image_recognition_msgs](https://github.com/tue-robotics/image_recognition/tree/master/image_recognition_msgs)
+- [image_recognition_pose_estimation](https://github.com/tue-robotics/image_recognition/tree/ros2/image_recognition_pose_estimation)
+- [image_recognition_face_recognition](https://github.com/tue-robotics/image_recognition/tree/ros2/image_recognition_face_recognition)
+- [image_recognition_age_gender](https://github.com/tue-robotics/image_recognition/tree/ros2/image_recognition_age_gender)
+- [image_recognition_color_extractor](https://github.com/tue-robotics/image_recognition/tree/ros2/image_recognition_color_extractor)
+- [image_recognition_interfaces](https://github.com/tue-robotics/image_recognition/tree/ros2/image_recognition_interfaces)
 
 # How To
 ### Start the dependent nodes
 The relative namespaces of the dependent nodes must be as follows so that their advertised services are the same as the values of the [parameters](#parameters) of people recognition node:
 ```
-rosrun image_recognition_pose_estimation pose_estimation_node __ns:=pose_estimation
+ros2 run image_recognition_pose_estimation pose_estimation_node --ros-args -r __ns:=/pose_estimation
 
-rosrun image_recognition_face_recognition face_recognition_node __ns:=face_recognition
+ros2 run image_recognition_face_recognition face_recognition_node --ros-args -r __ns:=/face_recognition
 
-rosrun image_recognition_age_gender face_properties_node __ns:=face_recognition
+ros2 run image_recognition_age_gender face_properties_node --ros-args -r __ns:=/face_recognition
 
-rosrun image_recognition_color_extractor color_extractor_node
+ros2 run image_recognition_color_extractor color_extractor_node
 ```
 
 ### Run the people recognition node and service
 ```
-rosrun people_recognition_2d people_recognition_2d_node
+ros2 run people_recognition_2d people_recognition_2d_node
 ```
 This will create a service `detect_people` of type `RecognizePeople2D` and which requires a color image
 (`sensor_msgs/Image`) as input in the service request and returns `people` in the response which is an array of
-custom message type `people_recognition_msgs/Person2D`
+custom message type `people_recognition_interfaces/msg/Person2D`.
+
+Always check `success` in the response first. `success: false` means the recognition failed (for example a service
+above did not answer within `service_timeout`); `people` is then empty and says nothing about who is in the image,
+and `message` says why. With `success: true`, an empty `people` really means nobody was seen, and `message` lists
+what was left out, such as shirt colors when the color extractor failed.
 
 ### Parameters
-| Name                         | Default Value                          |
-|------------------------------|----------------------------------------|
-| `~pose_estimation_srv_name`  | `pose_estimation/recognize`            |
-| `~face_recognition_srv_name` | `face_recognition/recognize`           |
-| `~face_properties_srv_name`  | `face_recognition/get_face_properties` |
-| `~color_extractor_srv_name`  | `extract_color`                        |
+| Name                            | Default Value                          |
+|---------------------------------|----------------------------------------|
+| `pose_estimation_srv_name`      | `pose_estimation/recognize`            |
+| `face_recognition_srv_name`     | `face_recognition/recognize`           |
+| `face_properties_srv_name`      | `face_recognition/get_face_properties` |
+| `color_extractor_srv_name`      | `extract_color`                        |
+| `enable_age_gender_detection`   | `true`                                 |
+| `enable_shirt_color_extraction` | `true`                                 |
+| `service_timeout`               | `30.0` (seconds to wait for each service above) |
 
 ### Message definition of Person2D
 ```
@@ -46,9 +54,9 @@ float64 gender_confidence
 string posture
 string emotion
 string[] shirt_colors
-image_recognition_msgs/Recognition[] body_parts
-  image_recognition_msgs/CategoricalDistribution categorical_distribution
-    image_recognition_msgs/CategoryProbability[] probabilities
+image_recognition_interfaces/Recognition[] body_parts
+  image_recognition_interfaces/CategoricalDistribution categorical_distribution
+    image_recognition_interfaces/CategoryProbability[] probabilities
       string label
       float32 probability
     float32 unknown_probability
@@ -62,8 +70,10 @@ image_recognition_msgs/Recognition[] body_parts
 ```
 ### Test service
 ```
-roscd people_recognition_2d/scripts
-./people_recognition_2d_srv_test image ../test/assets/example.jpg
+ros2 run people_recognition_2d people_recognition_2d_srv_test -s detect_people image test/assets/example.jpg
+```
+(run it from the `people_recognition_2d` source folder, so the image path is found)
+```
 ```
 
 # Work Flow

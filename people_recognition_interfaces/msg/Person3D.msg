@@ -7,8 +7,8 @@ float64 gender_confidence
 string posture
 string emotion
 string[] shirt_colors
-image_recognition_msgs/Recognition[] body_parts_pose
-image_recognition_msgs/Recognition face
+image_recognition_interfaces/Recognition[] body_parts_pose
+image_recognition_interfaces/Recognition face
 
 geometry_msgs/Point position
 geometry_msgs/Point velocity
