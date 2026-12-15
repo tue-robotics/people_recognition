@@ -1,66 +1,53 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
-# ROS modules
-import math
-
-import rospy
 import message_filters
-from sensor_msgs.msg import Image, CameraInfo
+from people_recognition_3d import PeopleRecognizer3D
+from people_recognition_interfaces.msg import People3D
+from people_recognition_interfaces.srv import RecognizePeople3D
+import rclpy
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image
 from visualization_msgs.msg import MarkerArray
 
-# People recognition 3D modules
-from people_recognition_3d import PeopleRecognizer3D
-from people_recognition_msgs.msg import People3D
-from people_recognition_msgs.srv import RecognizePeople3D, RecognizePeople3DResponse
 
-
-class PeopleRecognition3DNode:
+class PeopleRecognition3DNode(Node):
     def __init__(self):
-        recognize_people_srv_name = self._get_param(
-            '~recognize_people_srv_name', "detect_people")
-        probability_threshold = float(
-            self._get_param('~probability_threshold', 0.2))
-        link_threshold = float(self._get_param('~link_threshold', 0.5))
-        heuristic = self._get_param('~heuristic', 'shoulder')
-        arm_norm_threshold = self._get_param('~arm_norm_threshold', 0.5)
-        neck_norm_threshold = self._get_param('~neck_norm_threshold', 0.7)
-        waving_threshold = self._get_param('~waving_threshold', 0.2)
-        vert_threshold = self._get_param('~vert_threshold', 0.7)
-        hor_threshold = self._get_param('~hor_threshold', 0.4)
-        padding = self._get_param('~padding', 5)
+        super().__init__('people_recognition_3d')
 
-        enable_topic_mode = self._get_param('~enable_topic_mode', False)
+        recognize_people_srv_name = self.declare_parameter('recognize_people_srv_name', 'detect_people').value
+        probability_threshold = self.declare_parameter('probability_threshold', 0.2).value
+        link_threshold = self.declare_parameter('link_threshold', 0.5).value
+        heuristic = self.declare_parameter('heuristic', 'shoulder').value
+        arm_norm_threshold = self.declare_parameter('arm_norm_threshold', 0.5).value
+        neck_norm_threshold = self.declare_parameter('neck_norm_threshold', 0.7).value
+        waving_threshold = self.declare_parameter('waving_threshold', 0.2).value
+        vert_threshold = self.declare_parameter('vert_threshold', 0.7).value
+        hor_threshold = self.declare_parameter('hor_threshold', 0.4).value
+        padding = self.declare_parameter('padding', 5).value
+
+        enable_topic_mode = self.declare_parameter('enable_topic_mode', False).value
 
         self._people_recognizer_3d = PeopleRecognizer3D(
-            recognize_people_srv_name, probability_threshold, link_threshold,
+            self, recognize_people_srv_name, probability_threshold, link_threshold,
             heuristic, arm_norm_threshold, neck_norm_threshold, waving_threshold,
             vert_threshold, hor_threshold, padding)
 
-        self._markers_pub = rospy.Publisher('~viz',
-                                            MarkerArray,
-                                            queue_size=1)
-        self._regions_viz_pub = rospy.Publisher('~regions_viz',
-                                                Image,
-                                                queue_size=1)
+        self._markers_pub = self.create_publisher(MarkerArray, '~/viz', 1)
+        self._regions_viz_pub = self.create_publisher(Image, '~/regions_viz', 1)
+        self._people_pub = self.create_publisher(People3D, 'people3d', 1)
 
-        self._people_pub = rospy.Publisher('people3d', People3D, queue_size=1)
         if enable_topic_mode:
-            rospy.loginfo("Topic mode enabled")
+            self.get_logger().info("Topic mode enabled")
 
             depth_info_sub = message_filters.Subscriber(
-                'camera_info_depth', CameraInfo)
-            rospy.loginfo("Subscribing to: {}".format(
-                depth_info_sub.sub.resolved_name))
+                self, CameraInfo, 'camera_info_depth', qos_profile=qos_profile_sensor_data)
+            depth_sub = message_filters.Subscriber(self, Image, 'depth', qos_profile=qos_profile_sensor_data)
+            rgb_sub = message_filters.Subscriber(self, Image, 'rgb', qos_profile=qos_profile_sensor_data)
+            for sub in (depth_info_sub, depth_sub, rgb_sub):
+                self.get_logger().info("Subscribing to: {}".format(sub.sub.topic_name))
 
-            depth_sub = message_filters.Subscriber('depth', Image)
-            rospy.loginfo("Subscribing to: {}".format(
-                depth_sub.sub.resolved_name))
-
-            rgb_sub = message_filters.Subscriber('rgb', Image)
-            rospy.loginfo("Subscribing to: {}".format(
-                rgb_sub.sub.resolved_name))
-
-            # self._ts = message_filters.TimeSynchronizer([rgb_sub, depth_sub, depth_info_sub], 1)
             self._ts = message_filters.ApproximateTimeSynchronizer(
                 [rgb_sub, depth_sub, depth_info_sub], queue_size=1, slop=10)
 
@@ -68,66 +55,65 @@ class PeopleRecognition3DNode:
 
         # Define the service only after PeopleRecognizer has initialized
         # completely else an early service call can be made causing errors
-        self._recognize_people_3d_srv = rospy.Service(
-            'detect_people_3d', RecognizePeople3D,
-            self._recognize_people_3d_srv)
+        self._recognize_people_3d_srv = self.create_service(
+            RecognizePeople3D, 'detect_people_3d', self._recognize_people_3d_srv)
 
-        rospy.loginfo("PeopleRecognition3DNode initialized:")
+        self.get_logger().info("PeopleRecognition3DNode initialized")
 
-    @staticmethod
-    def _get_param(name, default):
-        if rospy.has_param(name):
-            return rospy.get_param(name)
-        else:
-            rospy.logwarn(
-                'parameter %s not set, using the default value of %s', name,
-                default)
-            return rospy.get_param(name, default)
-
-    def _recognize_people_3d_srv(self, req):
+    def _recognize_people_3d_srv(self, request, response):
         """
         Callback when the RecognizePeople3D service is called
-        :param req: RecognizePeople3DRequest (with .image_rgb, .image_depth and
+
+        :param request: RecognizePeople3D.Request (with .image_rgb, .image_depth and
             .camera_info_depth attributes)
-        :return: RecognizePeople3DResponse (with a .people attribute)
+        :param response: RecognizePeople3D.Response (with a .people attribute)
+        :return: the response, without people when recognition failed
         """
-        # Convert to opencv images
-        rospy.loginfo(
-            "[Service Call] Detecting people in 3D from incoming RGB-D image..."
-        )
+        self.get_logger().info("[Service Call] Detecting people in 3D from incoming RGB-D image...")
         try:
             people3d, markers, regions_viz = self._people_recognizer_3d.recognize(
-                req.image_rgb, req.image_depth, req.camera_info_depth)
+                request.image_rgb, request.image_depth, request.camera_info_depth)
         except Exception as e:
-            rospy.logerr(
-                "[Service Call] Exception while recognizing people in 3D")
-            raise
-        else:
-            self._markers_pub.publish(markers)
-            self._regions_viz_pub.publish(regions_viz)
-            self._people_pub.publish(People3D(image_rgb=req.image_rgb, image_depth=req.image_depth, camera_info_depth=req.camera_info_depth, people=people3d))
-            return RecognizePeople3DResponse(people=people3d)
+            self.get_logger().error("[Service Call] Exception while recognizing people in 3D: {}".format(e))
+            return response
+
+        self._markers_pub.publish(markers)
+        self._regions_viz_pub.publish(regions_viz)
+        self._people_pub.publish(People3D(image_rgb=request.image_rgb, image_depth=request.image_depth,
+                                          camera_info_depth=request.camera_info_depth, people=people3d))
+        response.people = people3d
+        return response
 
     def _topic_callback(self, rgb, depth, depth_info):
-        rospy.loginfo(
-            "[Topic Mode] Detecting people in 3D from incoming RGB-D image...")
+        self.get_logger().info("[Topic Mode] Detecting people in 3D from incoming RGB-D image...")
         try:
-            people3d, markers, regions_viz = self._people_recognizer_3d.recognize(
-                rgb, depth, depth_info)
+            people3d, markers, regions_viz = self._people_recognizer_3d.recognize(rgb, depth, depth_info)
         except Exception as e:
-            rospy.logerr(
-                "[Topic Mode] Exception while recognizing people in 3D")
-            raise
-        else:
-            self._markers_pub.publish(markers)
-            self._regions_viz_pub.publish(regions_viz)
-            self._people_pub.publish(People3D(image_rgb=rgb, image_depth=depth, camera_info_depth=depth_info, people=people3d))
+            self.get_logger().error("[Topic Mode] Exception while recognizing people in 3D: {}".format(e))
+            return
+
+        self._markers_pub.publish(markers)
+        self._regions_viz_pub.publish(regions_viz)
+        self._people_pub.publish(People3D(image_rgb=rgb, image_depth=depth, camera_info_depth=depth_info,
+                                          people=people3d))
+
+
+def main():
+    rclpy.init()
+    try:
+        node = PeopleRecognition3DNode()
+        try:
+            # Multi-threaded: the callbacks wait for the response of the 2D people recognition
+            executor = MultiThreadedExecutor()
+            executor.add_node(node)
+            executor.spin()
+        finally:
+            node.destroy_node()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
-    rospy.init_node('people_recognition_3d')
-    try:
-        node = PeopleRecognition3DNode()
-        rospy.spin()
-    except rospy.exceptions.ROSInterruptException:
-        pass
+    main()
