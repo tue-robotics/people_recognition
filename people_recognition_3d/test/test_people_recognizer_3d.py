@@ -22,10 +22,14 @@ FOCAL_LENGTH = 500.0
 DEPTH = 2.0
 GROUP_ID = 1
 
-# Pixel centre of each body part of a person standing in front of the camera, pointing to the left
+# Pixel centre of each body part of a person standing in front of the camera, pointing to the left.
+# The names are those of image_recognition_pose_estimation (YOLO pose), which has no Neck.
 BODY_PARTS = {
     'Nose': (320, 160),
-    'Neck': (320, 200),
+    'LEye': (330, 150),
+    'REye': (310, 150),
+    'LEar': (340, 160),
+    'REar': (300, 160),
     'LShoulder': (360, 200),
     'LElbow': (420, 200),
     'LWrist': (480, 200),
@@ -111,15 +115,29 @@ def recognizer(ros):
     return ros[0]
 
 
-def test_person_is_placed_at_its_neck(recognizer):
-    people, _, _, warnings = _recognize(recognizer)
+def _distance(point):
+    return math.sqrt(point.x ** 2 + point.y ** 2 + point.z ** 2)
+
+
+def test_body_parts_are_placed_at_their_depth_along_their_pixel_ray(recognizer):
+    _, markers, _, _ = _recognize(recognizer)
+
+    joints = markers.markers[1].points
+    assert len(joints) == len(BODY_PARTS)
+    for joint in joints:
+        assert _distance(joint) == pytest.approx(DEPTH, abs=0.01)
+
+
+def test_person_without_neck_is_placed_at_the_average_of_its_body_parts(recognizer):
+    people, markers, _, warnings = _recognize(recognizer)
 
     assert [p.name for p in people] == ['alice']
     person = people[0]
+    joints = markers.markers[1].points
     assert person.header.frame_id == 'camera'
-    assert person.position.x == pytest.approx(0.0, abs=0.01)
-    assert person.position.y == pytest.approx((200 - HEIGHT / 2) / FOCAL_LENGTH * DEPTH, abs=0.01)
-    assert person.position.z == pytest.approx(DEPTH, abs=0.01)
+    assert person.position.x == pytest.approx(np.mean([j.x for j in joints]))
+    assert person.position.y == pytest.approx(np.mean([j.y for j in joints]))
+    assert person.position.z == pytest.approx(np.mean([j.z for j in joints]))
     assert person.shirt_colors == ['blue']
     assert warnings == []
 
@@ -131,7 +149,8 @@ def test_stretched_arm_gives_pointing_pose(recognizer):
     assert 'is_pointing' in person.tags
     q = person.pointing_pose.orientation
     assert math.sqrt(q.x ** 2 + q.y ** 2 + q.z ** 2 + q.w ** 2) == pytest.approx(1.0)
-    assert person.pointing_pose.position.z == pytest.approx(DEPTH, abs=0.01)
+    # The pose starts at the wrist of the pointing arm
+    assert _distance(person.pointing_pose.position) == pytest.approx(DEPTH, abs=0.01)
 
 
 def test_markers_and_regions_are_published_data(recognizer):
