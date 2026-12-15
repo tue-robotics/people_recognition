@@ -27,7 +27,13 @@ ros2 run people_recognition_2d people_recognition_2d_node
 ```
 This will create a service `detect_people` of type `RecognizePeople2D` and which requires a color image
 (`sensor_msgs/Image`) as input in the service request and returns `people` in the response which is an array of
-custom message type `people_recognition_interfaces/msg/Person2D`
+custom message type `people_recognition_interfaces/msg/Person2D`.
+
+Always check `success` in the response first. `success: false` means the recognition failed (for example a service
+above did not answer within `service_timeout`); `people` is then empty and says nothing about who is in the image,
+and `message` says why. With `success: true`, an empty `people` really means nobody was seen, and `message` lists
+what was left out, such as shirt colors when the color extractor failed. See
+[docs/adr/0001-report-recognition-failure-in-the-response.md](../docs/adr/0001-report-recognition-failure-in-the-response.md).
 
 ### Parameters
 | Name                            | Default Value                          |
@@ -38,6 +44,7 @@ custom message type `people_recognition_interfaces/msg/Person2D`
 | `color_extractor_srv_name`      | `extract_color`                        |
 | `enable_age_gender_detection`   | `true`                                 |
 | `enable_shirt_color_extraction` | `true`                                 |
+| `service_timeout`               | `30.0` (seconds to wait for each service above) |
 
 ### Message definition of Person2D
 ```

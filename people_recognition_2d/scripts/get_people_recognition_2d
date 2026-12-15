@@ -58,8 +58,10 @@ try:
     if args.mode == "image":
         image = cv2.imread(args.image)
         image_msg = cvbridge.cv2_to_imgmsg(image, "bgr8")
-        recognitions, overlayed_image = recognizer.recognize(image_msg)
+        recognitions, overlayed_image, warnings = recognizer.recognize(image_msg)
         node.get_logger().info(str(recognitions))
+        for warning in warnings:
+            node.get_logger().warning(warning)
         cv2.imshow("overlayed_image", overlayed_image)
         cv2.waitKey()
     elif args.mode == "cam":
@@ -73,7 +75,7 @@ try:
             if time_elapsed > 1.0 / args.rate:
                 prev = time.time()
 
-                recognitions, overlayed_image = recognizer.recognize(image_msg)
+                recognitions, overlayed_image, _ = recognizer.recognize(image_msg)
                 cv2.imshow("overlayed_image", overlayed_image)
 
                 if cv2.waitKey(1) & 0xFF == ord("q"):

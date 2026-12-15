@@ -10,8 +10,9 @@ from sensor_msgs.msg import Image
 
 
 class PeopleRecognition2DNode(Node):
-    def __init__(self):
-        super().__init__('people_recognition_2d')
+    def __init__(self, **kwargs):
+        """:param kwargs: passed to rclpy.node.Node, e.g. parameter_overrides"""
+        super().__init__('people_recognition_2d', **kwargs)
 
         pose_estimation_srv_name = self.declare_parameter(
             'pose_estimation_srv_name', 'pose_estimation/recognize').value
@@ -23,6 +24,7 @@ class PeopleRecognition2DNode(Node):
             'color_extractor_srv_name', 'extract_color').value
         enable_age_gender_detection = self.declare_parameter('enable_age_gender_detection', True).value
         enable_shirt_color_extraction = self.declare_parameter('enable_shirt_color_extraction', True).value
+        service_timeout = self.declare_parameter('service_timeout', 30.0).value
 
         self._people_recognizer = PeopleRecognizer2D(self,
                                                      pose_estimation_srv_name,
@@ -31,6 +33,7 @@ class PeopleRecognition2DNode(Node):
                                                      color_extractor_srv_name,
                                                      enable_age_gender_detection,
                                                      enable_shirt_color_extraction,
+                                                     service_timeout,
                                                      )
 
         self._cv_bridge = CvBridge()
@@ -47,18 +50,22 @@ class PeopleRecognition2DNode(Node):
         Callback when the RecognizePeople2D service is called
 
         :param request: RecognizePeople2D.Request (with a .image attribute)
-        :param response: RecognizePeople2D.Response (with a .people attribute)
-        :return: the response, without people when recognition failed
+        :param response: RecognizePeople2D.Response (with .success, .message and .people attributes)
+        :return: the response; success is False when the recognition failed
         """
-        self.get_logger().info("Detecting people in incoming Image message...")
+        self.get_logger().info("Recognizing people in incoming Image message...")
         try:
-            person_2d_array, result_image = self._people_recognizer.recognize(request.image)
+            person_2d_array, result_image, warnings = self._people_recognizer.recognize(request.image)
         except Exception as e:
             self.get_logger().error("[Service Call] Exception while recognizing people in 2D: {}".format(e))
+            response.success = False
+            response.message = str(e)
             return response
 
         self.get_logger().info("Done. Found {} people.".format(len(person_2d_array)))
         self._result_image_publisher.publish(self._cv_bridge.cv2_to_imgmsg(result_image, "rgb8"))
+        response.success = True
+        response.message = "; ".join(warnings)
         response.people = person_2d_array
         return response
 

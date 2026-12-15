@@ -15,9 +15,6 @@ import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from sensor_msgs.msg import Image, RegionOfInterest
 
-# How long to wait for the response of a dependent service, in seconds
-SERVICE_CALL_TIMEOUT = 30.0
-
 
 def _get_and_wait_for_service(node, srv_name, srv_class, callback_group):
     """
@@ -38,7 +35,7 @@ def _get_and_wait_for_service(node, srv_name, srv_class, callback_group):
     return client
 
 
-def _get_service_response(node, client, request):
+def _get_service_response(node, client, request, timeout_sec):
     """
     Method to get service response with checks
 
@@ -47,26 +44,29 @@ def _get_service_response(node, client, request):
     :param: node: Node that owns the client
     :param: client: service client
     :param: request: service request
+    :param: timeout_sec: how long to wait for the response, in seconds
     :return: response
     :raises RuntimeError: when the service gives no response in time
     """
-    response = client.call(request, timeout_sec=SERVICE_CALL_TIMEOUT)
+    response = client.call(request, timeout_sec=timeout_sec)
     if response is None:
-        node.get_logger().warning("{} service call failed: no response within {} seconds".format(
-            client.srv_name, SERVICE_CALL_TIMEOUT))
-        raise RuntimeError("{} service call failed".format(client.srv_name))
+        message = "{} did not answer within {} seconds".format(client.srv_name, timeout_sec)
+        node.get_logger().warning(message)
+        raise RuntimeError(message)
     return response
 
 
 class PeopleRecognizer2D(object):
     def __init__(self, node, pose_estimation_srv_name, face_recognition_srv_name,
                  face_properties_srv_name, color_extractor_srv_name,
-                 enable_age_gender_detection, enable_shirt_color_extraction):
+                 enable_age_gender_detection, enable_shirt_color_extraction, service_timeout=30.0):
         """
         :param: node: Node used for the service clients and logging. It must be spun by a
             multi-threaded executor, because recognize() waits for service responses.
+        :param: service_timeout: how long to wait for each dependent service, in seconds
         """
         self._node = node
+        self._service_timeout = service_timeout
         self._logger = node.get_logger()
         # Responses must be handled while a callback of the node waits in recognize()
         self._client_callback_group = MutuallyExclusiveCallbackGroup()
@@ -91,7 +91,7 @@ class PeopleRecognizer2D(object):
         return _get_and_wait_for_service(self._node, srv_name, srv_class, self._client_callback_group)
 
     def _call(self, client, request):
-        return _get_service_response(self._node, client, request)
+        return _get_service_response(self._node, client, request, self._service_timeout)
 
     @staticmethod
     def _get_recognitions_with_label(label, recognitions):
@@ -261,11 +261,20 @@ class PeopleRecognizer2D(object):
         return shirt_roi
 
     def recognize(self, image_msg):
+        """
+        Recognize the people in an image
+
+        :param: image_msg: RGB image
+        :return: (people, annotated cv image, warnings): warnings lists what was left out of the people,
+            e.g. shirt colors when the color extractor failed
+        :raises RuntimeError: when the people cannot be recognized, e.g. a dependent service did not answer
+        """
         assert isinstance(image_msg, Image)
         image = self._bridge.imgmsg_to_cv2(image_msg)
 
         image_annotations = []
         people = []
+        warnings = []
 
         # Pose estimation and face recognition service calls
         self._logger.info("Starting pose and face recognition...")
@@ -300,6 +309,10 @@ class PeopleRecognizer2D(object):
             face_properties_response = self._call(
                 self._face_properties_srv, GetFaceProperties.Request(face_image_array=face_image_msg_array))
             face_properties_array = face_properties_response.properties_array
+            # Fewer properties than faces would silently drop people, which looks like nobody is there
+            if len(face_properties_array) != len(face_recognitions):
+                raise RuntimeError("{} gave properties of {} faces, asked for {}".format(
+                    self._face_properties_srv.srv_name, len(face_properties_array), len(face_recognitions)))
         else:
             face_properties_array = [FaceProperties()] * len(face_recognitions)
 
@@ -315,12 +328,15 @@ class PeopleRecognizer2D(object):
                                                           Recognize.Request(image=shirt_image_msg))
                 except RuntimeError as e:
                     self._logger.error("Color extractor service request failed: {}".format(e))
+                    warnings.append("shirt colors unavailable: {}".format(e))
                     shirt_colors = []
                 else:
                     if color_extractor_response.recognitions:
                         shirt_colors = [p.label for p in
                                         color_extractor_response.recognitions[0].categorical_distribution.probabilities]
                     else:
+                        warnings.append("shirt colors unavailable: {} found no colors".format(
+                            self._color_extractor_srv.srv_name))
                         shirt_colors = []
                 shirt_colors_array.append(shirt_colors)
         else:
@@ -353,4 +369,5 @@ class PeopleRecognizer2D(object):
                                                        recognitions=face_recognitions,
                                                        labels=image_annotations)
 
-        return people, cv_image
+        # One warning per kind of failure, not one per person
+        return people, cv_image, list(dict.fromkeys(warnings))

@@ -39,7 +39,9 @@ try:
         for i in range(0, 2):
             future = client.call_async(RecognizePeople2D.Request(image=img_msg))
             rclpy.spin_until_future_complete(node, future)
-            node.get_logger().info("Iteration: {}".format(i))
+            resp = future.result()
+            node.get_logger().info("Iteration: {}, success: {}, {} people, message: '{}'".format(
+                i, resp.success, len(resp.people), resp.message))
 
     elif args.mode == "cam":
         print("Nothing to be done. Bye Bye.")
