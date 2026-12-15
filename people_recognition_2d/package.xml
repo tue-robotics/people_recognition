@@ -12,20 +12,26 @@
   <license>MIT</license>
 
   <url type="bugtracker">https://github.com/tue-robotics/people_recognition/issues</url>
-  <url type="repository">https://github.com/tue-robotics/people_recognition/tree/master/people_recognition_2d</url>
+  <url type="repository">https://github.com/tue-robotics/people_recognition/tree/ros2/people_recognition_2d</url>
 
   <author email="ar13pit@gmail.com">Arpit Aggarwal</author>
 
-  <buildtool_depend>catkin</buildtool_depend>
+  <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <buildtool_depend>python3-setuptools</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
 
-  <depend>cv_bridge</depend>
-  <depend>image_recognition_msgs</depend>
-  <depend>image_recognition_util</depend>
-  <depend>people_recognition_msgs</depend>
-  <depend>rospy</depend>
-  <depend>sensor_msgs</depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>image_recognition_interfaces</exec_depend>
+  <exec_depend>image_recognition_util</exec_depend>
+  <exec_depend>people_recognition_interfaces</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+
+  <test_depend>ament_cmake_lint_cmake</test_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_cmake_xmllint</test_depend>
+  <test_depend>ament_lint_auto</test_depend>
 
   <doc_depend>python3-sphinx</doc_depend>
   <doc_depend>python-sphinx-autoapi-pip</doc_depend>
@@ -33,7 +39,7 @@
   <doc_depend>python3-yaml</doc_depend>
 
   <export>
+    <build_type>ament_cmake</build_type>
     <rosdoc config="rosdoc.yaml" />
   </export>
-
 </package>

@@ -1,24 +1,31 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
-import rospy
 from cv_bridge import CvBridge
-
 from people_recognition_2d import PeopleRecognizer2D
-from people_recognition_msgs.srv import RecognizePeople2D, RecognizePeople2DResponse
+from people_recognition_interfaces.srv import RecognizePeople2D
+import rclpy
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
 from sensor_msgs.msg import Image
 
 
-class PeopleRecognition2DNode:
+class PeopleRecognition2DNode(Node):
     def __init__(self):
+        super().__init__('people_recognition_2d')
 
-        pose_estimation_srv_name = self._get_param('~pose_estimation_srv_name', "pose_estimation/recognize")
-        face_recognition_srv_name = self._get_param('~face_recognition_srv_name', "face_recognition/recognize")
-        face_properties_srv_name = self._get_param('~face_properties_srv_name', "face_recognition/get_face_properties")
-        color_extractor_srv_name = self._get_param('~color_extractor_srv_name', "extract_color")
-        enable_age_gender_detection = self._get_param('~enable_age_gender_detection', True)
-        enable_shirt_color_extraction = self._get_param('~enable_shirt_color_extraction', True)
+        pose_estimation_srv_name = self.declare_parameter(
+            'pose_estimation_srv_name', 'pose_estimation/recognize').value
+        face_recognition_srv_name = self.declare_parameter(
+            'face_recognition_srv_name', 'face_recognition/recognize').value
+        face_properties_srv_name = self.declare_parameter(
+            'face_properties_srv_name', 'face_recognition/get_face_properties').value
+        color_extractor_srv_name = self.declare_parameter(
+            'color_extractor_srv_name', 'extract_color').value
+        enable_age_gender_detection = self.declare_parameter('enable_age_gender_detection', True).value
+        enable_shirt_color_extraction = self.declare_parameter('enable_shirt_color_extraction', True).value
 
-        self._people_recognizer = PeopleRecognizer2D(pose_estimation_srv_name,
+        self._people_recognizer = PeopleRecognizer2D(self,
+                                                     pose_estimation_srv_name,
                                                      face_recognition_srv_name,
                                                      face_properties_srv_name,
                                                      color_extractor_srv_name,
@@ -26,44 +33,52 @@ class PeopleRecognition2DNode:
                                                      enable_shirt_color_extraction,
                                                      )
 
+        self._cv_bridge = CvBridge()
+        self._result_image_publisher = self.create_publisher(Image, '~/result_image', 1)
+
         # Define the service only after PeopleRecognizer2D has initialized
         # completely else an early service call can be made causing errors
-        self._detect_people_srv = rospy.Service('detect_people', RecognizePeople2D, self._detect_people_srv)
+        self._detect_people_srv = self.create_service(RecognizePeople2D, 'detect_people', self._detect_people_srv)
 
-        self._cv_bridge = CvBridge()
-        self._result_image_publisher = rospy.Publisher('~result_image', Image, queue_size=1)
-        rospy.loginfo("PeopleRecognitionNode initialized")
+        self.get_logger().info("PeopleRecognitionNode initialized")
 
-    @staticmethod
-    def _get_param(name, default):
-        if rospy.has_param(name):
-            return rospy.get_param(name)
-        else:
-            rospy.logwarn('parameter %s not set, using the default value of %s', name, default)
-            return rospy.get_param(name, default)
-
-    def _detect_people_srv(self, req):
+    def _detect_people_srv(self, request, response):
         """
         Callback when the RecognizePeople2D service is called
-        :param req: RecognizePeople2DRequest (with a .image attribute)
-        :return: RecognizePeople2DResponse (with a .people attribute)
+
+        :param request: RecognizePeople2D.Request (with a .image attribute)
+        :param response: RecognizePeople2D.Response (with a .people attribute)
+        :return: the response, without people when recognition failed
         """
-        rospy.loginfo("Detecting people in incoming Image message...")
+        self.get_logger().info("Detecting people in incoming Image message...")
         try:
-            person_2d_array, result_image = self._people_recognizer.recognize(req.image)
+            person_2d_array, result_image = self._people_recognizer.recognize(request.image)
         except Exception as e:
-            rospy.logerr("[Service Call] Exception while recognizing people in 2D")
-            raise
-        else:
-            rospy.loginfo("Done. Found {} people.".format(len(person_2d_array)))
-            self._result_image_publisher.publish(self._cv_bridge.cv2_to_imgmsg(result_image, "rgb8"))
-            return RecognizePeople2DResponse(people=person_2d_array)
+            self.get_logger().error("[Service Call] Exception while recognizing people in 2D: {}".format(e))
+            return response
+
+        self.get_logger().info("Done. Found {} people.".format(len(person_2d_array)))
+        self._result_image_publisher.publish(self._cv_bridge.cv2_to_imgmsg(result_image, "rgb8"))
+        response.people = person_2d_array
+        return response
+
+
+def main():
+    rclpy.init()
+    try:
+        node = PeopleRecognition2DNode()
+        try:
+            # Multi-threaded: the service callback waits for the responses of other services
+            executor = MultiThreadedExecutor()
+            executor.add_node(node)
+            executor.spin()
+        finally:
+            node.destroy_node()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
-    rospy.init_node('people_recognition_2d')
-    try:
-        node = PeopleRecognition2DNode()
-        rospy.spin()
-    except rospy.exceptions.ROSInterruptException:
-        pass
+    main()
