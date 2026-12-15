@@ -44,10 +44,22 @@ def _body_part(label, u, v):
     )
 
 
-def _people_2d(request, response):
-    response.people = [Person2D(name='alice', age=30, shirt_colors=['blue'],
-                                body_parts=[_body_part(label, u, v) for label, (u, v) in BODY_PARTS.items()])]
-    return response
+class FakePeopleRecognition2D:
+    """The 2D people recognition, with an answer a test can change."""
+
+    def __init__(self, node):
+        self.success = True
+        self.message = ''
+        node.create_service(RecognizePeople2D, 'detect_people', self._recognize)
+
+    def _recognize(self, request, response):
+        response.success = self.success
+        response.message = self.message
+        if self.success:
+            response.people = [Person2D(
+                name='alice', age=30, shirt_colors=['blue'],
+                body_parts=[_body_part(label, u, v) for label, (u, v) in BODY_PARTS.items()])]
+        return response
 
 
 def _camera_info():
@@ -61,10 +73,10 @@ def _camera_info():
 
 
 @pytest.fixture
-def recognizer():
+def ros():
     rclpy.init()
     fake_node = rclpy.create_node('fake_people_recognition_2d')
-    fake_node.create_service(RecognizePeople2D, 'detect_people', _people_2d)
+    fake = FakePeopleRecognition2D(fake_node)
     fake_executor = SingleThreadedExecutor()
     fake_executor.add_node(fake_node)
     threading.Thread(target=fake_executor.spin, daemon=True).start()
@@ -74,9 +86,10 @@ def recognizer():
     executor.add_node(node)
     threading.Thread(target=executor.spin, daemon=True).start()
 
-    yield PeopleRecognizer3D(node, 'detect_people', probability_threshold=0.2, link_threshold=0.5,
-                             heuristic='shoulder', arm_norm_threshold=0.5, neck_norm_threshold=0.7,
-                             waving_threshold=0.2, vert_threshold=0.7, hor_threshold=0.4, padding=5)
+    recognizer = PeopleRecognizer3D(node, 'detect_people', probability_threshold=0.2, link_threshold=0.5,
+                                    heuristic='shoulder', arm_norm_threshold=0.5, neck_norm_threshold=0.7,
+                                    waving_threshold=0.2, vert_threshold=0.7, hor_threshold=0.4, padding=5)
+    yield recognizer, fake
 
     executor.shutdown()
     fake_executor.shutdown()
@@ -93,8 +106,13 @@ def _recognize(recognizer):
     return recognizer.recognize(rgb, depth, _camera_info())
 
 
+@pytest.fixture
+def recognizer(ros):
+    return ros[0]
+
+
 def test_person_is_placed_at_its_neck(recognizer):
-    people, _, _ = _recognize(recognizer)
+    people, _, _, warnings = _recognize(recognizer)
 
     assert [p.name for p in people] == ['alice']
     person = people[0]
@@ -103,10 +121,11 @@ def test_person_is_placed_at_its_neck(recognizer):
     assert person.position.y == pytest.approx((200 - HEIGHT / 2) / FOCAL_LENGTH * DEPTH, abs=0.01)
     assert person.position.z == pytest.approx(DEPTH, abs=0.01)
     assert person.shirt_colors == ['blue']
+    assert warnings == []
 
 
 def test_stretched_arm_gives_pointing_pose(recognizer):
-    people, _, _ = _recognize(recognizer)
+    people, _, _, _ = _recognize(recognizer)
 
     person = people[0]
     assert 'is_pointing' in person.tags
@@ -116,10 +135,26 @@ def test_stretched_arm_gives_pointing_pose(recognizer):
 
 
 def test_markers_and_regions_are_published_data(recognizer):
-    _, markers, regions_viz = _recognize(recognizer)
+    _, markers, regions_viz, _ = _recognize(recognizer)
 
     assert [m.action for m in markers.markers] == [Marker.DELETEALL, Marker.ADD, Marker.ADD]
     assert [m.ns for m in markers.markers[1:]] == ['joints', 'links']
     assert len(markers.markers[1].points) == len(BODY_PARTS)
     assert (regions_viz.width, regions_viz.height) == (WIDTH, HEIGHT)
     assert regions_viz.header.frame_id == 'camera'
+
+
+def test_failure_of_2d_recognition_is_a_failure_not_nobody(ros):
+    recognizer, fake = ros
+    fake.success = False
+    fake.message = 'face_recognition/recognize did not answer within 30.0 seconds'
+    with pytest.raises(RuntimeError, match='face_recognition/recognize did not answer'):
+        _recognize(recognizer)
+
+
+def test_warnings_of_2d_recognition_are_passed_on(ros):
+    recognizer, fake = ros
+    fake.message = 'shirt colors unavailable: extract_color found no colors'
+    people, _, _, warnings = _recognize(recognizer)
+    assert [p.name for p in people] == ['alice']
+    assert warnings == ['shirt colors unavailable: extract_color found no colors']

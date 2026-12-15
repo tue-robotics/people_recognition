@@ -10,3 +10,4 @@
     vert_threshold: 0.7
     hor_threshold: 0.4
     padding: 5
+    service_timeout: 60.0

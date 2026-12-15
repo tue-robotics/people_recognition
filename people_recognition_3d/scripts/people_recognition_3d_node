@@ -13,8 +13,9 @@ from visualization_msgs.msg import MarkerArray
 
 
 class PeopleRecognition3DNode(Node):
-    def __init__(self):
-        super().__init__('people_recognition_3d')
+    def __init__(self, **kwargs):
+        """:param kwargs: passed to rclpy.node.Node, e.g. parameter_overrides"""
+        super().__init__('people_recognition_3d', **kwargs)
 
         recognize_people_srv_name = self.declare_parameter('recognize_people_srv_name', 'detect_people').value
         probability_threshold = self.declare_parameter('probability_threshold', 0.2).value
@@ -26,13 +27,14 @@ class PeopleRecognition3DNode(Node):
         vert_threshold = self.declare_parameter('vert_threshold', 0.7).value
         hor_threshold = self.declare_parameter('hor_threshold', 0.4).value
         padding = self.declare_parameter('padding', 5).value
+        service_timeout = self.declare_parameter('service_timeout', 60.0).value
 
         enable_topic_mode = self.declare_parameter('enable_topic_mode', False).value
 
         self._people_recognizer_3d = PeopleRecognizer3D(
             self, recognize_people_srv_name, probability_threshold, link_threshold,
             heuristic, arm_norm_threshold, neck_norm_threshold, waving_threshold,
-            vert_threshold, hor_threshold, padding)
+            vert_threshold, hor_threshold, padding, service_timeout)
 
         self._markers_pub = self.create_publisher(MarkerArray, '~/viz', 1)
         self._regions_viz_pub = self.create_publisher(Image, '~/regions_viz', 1)
@@ -66,32 +68,38 @@ class PeopleRecognition3DNode(Node):
 
         :param request: RecognizePeople3D.Request (with .image_rgb, .image_depth and
             .camera_info_depth attributes)
-        :param response: RecognizePeople3D.Response (with a .people attribute)
-        :return: the response, without people when recognition failed
+        :param response: RecognizePeople3D.Response (with .success, .message and .people attributes)
+        :return: the response; success is False when the recognition failed
         """
-        self.get_logger().info("[Service Call] Detecting people in 3D from incoming RGB-D image...")
+        self.get_logger().info("[Service Call] Recognizing people in 3D from incoming RGB-D image...")
         try:
-            people3d, markers, regions_viz = self._people_recognizer_3d.recognize(
+            people3d, markers, regions_viz, warnings = self._people_recognizer_3d.recognize(
                 request.image_rgb, request.image_depth, request.camera_info_depth)
         except Exception as e:
             self.get_logger().error("[Service Call] Exception while recognizing people in 3D: {}".format(e))
+            response.success = False
+            response.message = str(e)
             return response
 
         self._markers_pub.publish(markers)
         self._regions_viz_pub.publish(regions_viz)
         self._people_pub.publish(People3D(image_rgb=request.image_rgb, image_depth=request.image_depth,
                                           camera_info_depth=request.camera_info_depth, people=people3d))
+        response.success = True
+        response.message = "; ".join(warnings)
         response.people = people3d
         return response
 
     def _topic_callback(self, rgb, depth, depth_info):
-        self.get_logger().info("[Topic Mode] Detecting people in 3D from incoming RGB-D image...")
+        self.get_logger().info("[Topic Mode] Recognizing people in 3D from incoming RGB-D image...")
         try:
-            people3d, markers, regions_viz = self._people_recognizer_3d.recognize(rgb, depth, depth_info)
+            people3d, markers, regions_viz, warnings = self._people_recognizer_3d.recognize(rgb, depth, depth_info)
         except Exception as e:
             self.get_logger().error("[Topic Mode] Exception while recognizing people in 3D: {}".format(e))
             return
 
+        for warning in warnings:
+            self.get_logger().warning("[Topic Mode] {}".format(warning))
         self._markers_pub.publish(markers)
         self._regions_viz_pub.publish(regions_viz)
         self._people_pub.publish(People3D(image_rgb=rgb, image_depth=depth, camera_info_depth=depth_info,

@@ -18,3 +18,7 @@ ros2 run people_recognition_3d people_recognition_3d_node --ros-args \
 ```
 
 The node needs `people_recognition_2d_node` to be running, it calls its `detect_people` service.
+It offers the service `detect_people_3d` of type `RecognizePeople3D`. As for 2D, check `success` in the response
+before using `people`: a failure of the 2D recognition is reported as `success: false`, never as zero people.
+`service_timeout` (default 60 s) is how long it waits for the 2D recognition; keep it longer than the
+`service_timeout` of the 2D node, so that a failure of the 2D node arrives before the 3D node gives up.

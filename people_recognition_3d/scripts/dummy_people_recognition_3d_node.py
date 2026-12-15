@@ -65,7 +65,7 @@ class DummyPeopleRecognition3DNode(Node):
 
         :param request: RecognizePeople3D.Request (with .image_rgb, .image_depth and
             .camera_info_depth attributes)
-        :param response: RecognizePeople3D.Response (with a .people attribute)
+        :param response: RecognizePeople3D.Response (with .success, .message and .people attributes)
         :return: the response
         """
         self.get_logger().info("Detecting people in 3D from incoming RGB-D image")
@@ -79,6 +79,7 @@ class DummyPeopleRecognition3DNode(Node):
                                                          request.image_depth,
                                                          request.camera_info_depth,
                                                          name) for name in names]
+        response.success = True
         return response
 
 

@@ -19,9 +19,6 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 
-# How long to wait for the response of the 2D people recognition, in seconds
-SERVICE_CALL_TIMEOUT = 30.0
-
 
 def _get_and_wait_for_service(node, srv_name, srv_class, callback_group):
     """
@@ -42,7 +39,7 @@ def _get_and_wait_for_service(node, srv_name, srv_class, callback_group):
     return client
 
 
-def _get_service_response(node, client, request):
+def _get_service_response(node, client, request, timeout_sec):
     """
     Method to get service response with checks
 
@@ -51,14 +48,15 @@ def _get_service_response(node, client, request):
     :param: node: Node that owns the client
     :param: client: service client
     :param: request: service request
+    :param: timeout_sec: how long to wait for the response, in seconds
     :return: response
     :raises RuntimeError: when the service gives no response in time
     """
-    response = client.call(request, timeout_sec=SERVICE_CALL_TIMEOUT)
+    response = client.call(request, timeout_sec=timeout_sec)
     if response is None:
-        node.get_logger().warning("{} service call failed: no response within {} seconds".format(
-            client.srv_name, SERVICE_CALL_TIMEOUT))
-        raise RuntimeError("{} service call failed".format(client.srv_name))
+        message = "{} did not answer within {} seconds".format(client.srv_name, timeout_sec)
+        node.get_logger().warning(message)
+        raise RuntimeError(message)
     return response
 
 
@@ -197,12 +195,16 @@ class PeopleRecognizer3D(object):
         vert_threshold: float,
         hor_threshold: float,
         padding: int,
+        service_timeout: float = 60.0,
     ):
         """
         :param: node: Node used for the service client and logging. It must be spun by a
             multi-threaded executor, because recognize() waits for the service response.
+        :param: service_timeout: how long to wait for the 2D people recognition, in seconds. Longer than the
+            timeout of the 2D people recognition itself, so that its answer, also a failure, arrives in time.
         """
         self._node = node
+        self._service_timeout = service_timeout
         self._logger = node.get_logger()
         # The response must be handled while a callback of the node waits in recognize()
         self._recognize_people_srv = _get_and_wait_for_service(
@@ -225,11 +227,14 @@ class PeopleRecognizer3D(object):
 
     def recognize(self, rgb: Image, depth: Image, camera_info: CameraInfo):
         """
-        Service call function
+        Recognize the people in an RGB-D image
 
         :param: rgb: RGB Image msg
         :param: depth: Depth Image_msg
         :param: depth_info: Depth CameraInfo msg
+        :return: (people, markers, regions_viz, warnings): warnings lists what was left out of the people,
+            e.g. shirt colors when the color extractor failed
+        :raises RuntimeError: when the people cannot be recognized, e.g. the 2D people recognition failed
         """
         assert isinstance(rgb, Image)
         assert isinstance(depth, Image)
@@ -242,7 +247,11 @@ class PeopleRecognizer3D(object):
         t = time.monotonic()
 
         recognize_people_response = _get_service_response(
-            self._node, self._recognize_people_srv, RecognizePeople2D.Request(image=rgb))
+            self._node, self._recognize_people_srv, RecognizePeople2D.Request(image=rgb), self._service_timeout)
+        if not recognize_people_response.success:
+            raise RuntimeError("{} failed: {}".format(self._recognize_people_srv.srv_name,
+                                                      recognize_people_response.message))
+        warnings = [recognize_people_response.message] if recognize_people_response.message else []
 
         people2d = recognize_people_response.people
         self._logger.info('PeopleRecognizer2D took {:f} seconds'.format(time.monotonic() - t))
@@ -391,7 +400,7 @@ class PeopleRecognizer3D(object):
 
         self._logger.info("Done. Found {} people, {} markers".format(
             len(people3d), len(markers.markers)))
-        return people3d, markers, regions_viz
+        return people3d, markers, regions_viz, warnings
 
     def recognitions_to_joints(self, recognitions, cv_depth, cam_model,
                                regions_viz, scale):
