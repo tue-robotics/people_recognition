@@ -32,8 +32,7 @@ custom message type `people_recognition_interfaces/msg/Person2D`.
 Always check `success` in the response first. `success: false` means the recognition failed (for example a service
 above did not answer within `service_timeout`); `people` is then empty and says nothing about who is in the image,
 and `message` says why. With `success: true`, an empty `people` really means nobody was seen, and `message` lists
-what was left out, such as shirt colors when the color extractor failed. See
-[docs/adr/0001-report-recognition-failure-in-the-response.md](../docs/adr/0001-report-recognition-failure-in-the-response.md).
+what was left out, such as shirt colors when the color extractor failed.
 
 ### Parameters
 | Name                            | Default Value                          |
