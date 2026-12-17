@@ -86,6 +86,16 @@ class TestDummyPeople(unittest.TestCase):
         failing = Node._fixed_person3d(Image(), dict(person, shirt_colors=[], failed_properties=["shirt_colors"]))
         self.assertEqual((["shirt_colors"], []), (failing.failed_properties, failing.shirt_colors))
 
+    def test_without_the_transform_of_the_images_time_nobody_is_reported(self):
+        # area 11: a stale frame (KNOWN_ISSUES #31) with the latest transform put the people's boxes where the image
+        # does not show them; now no people for that frame, said in the log
+        self.node._world_frame = "map"
+        self.node._tf_buffer = mock.Mock()
+        self.node._tf_buffer.lookup_transform.side_effect = node_module.tf2_ros.ExtrapolationException("too old")
+        request = SimpleNamespace(image_rgb=Image(), camera_info_depth=CameraInfo())
+        self.assertEqual([], self.node._world_people_in_view(request, [{"x": 3.0, "y": 0.0}]))
+        self.assertEqual(1, self.node._tf_buffer.lookup_transform.call_count)  # no second try with the latest
+
 
 if __name__ == "__main__":
     unittest.main()

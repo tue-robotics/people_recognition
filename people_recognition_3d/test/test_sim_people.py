@@ -11,16 +11,18 @@ import numpy as np
 
 from sensor_msgs.msg import CameraInfo
 
-from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_FOV, LEVEL_CAMERA_AXES, people_in_view, \
-    people_of_world, person_image_box, tan_half_fov, world_axes_in_camera, _in_front
+from people_recognition_3d.sim_people import LEVEL_CAMERA_AXES, people_in_view, people_of_world, person_image_box, \
+    world_axes_in_camera, _in_front
 
 # world -> camera: x_cam = -y_world, y_cam = -(z_world - 1), z_cam = x_world
 ROTATION = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
 TRANSLATION = np.array([0, 1, 0])
+#: A camera of 640 x 480 pixels with a field of view of 58 x 45 degrees (fx = fy = 320 / tan(29 degrees))
+CAMERA = CameraInfo(width=640, height=480, P=[577.3, 0, 320, 0, 0, 577.3, 240, 0, 0, 0, 1, 0])
 
 
-def seen(*people, **kwargs):
-    return people_in_view(list(people), ROTATION, TRANSLATION, DEFAULT_TAN_HALF_FOV, **kwargs)
+def seen(*people, camera=CAMERA, **kwargs):
+    return people_in_view(list(people), ROTATION, TRANSLATION, camera, **kwargs)
 
 
 class TestPeopleInView(unittest.TestCase):
@@ -48,9 +50,15 @@ class TestPeopleInView(unittest.TestCase):
         self.assertAlmostEqual(0.3, y_sitting)  # 0.7 m: 0.3 m below the camera, so down in the image
         self.assertAlmostEqual(-0.5, y_given)
 
-    def test_the_field_of_view_from_the_camera_info(self):
-        self.assertAlmostEqual(math.tan(math.radians(45)), tan_half_fov(640, 320))
-        self.assertEqual(DEFAULT_TAN_HALF_FOV, tan_half_fov(0, 0))
+    def test_inside_the_image_as_ros_projects_it(self):
+        # review r4 P5: the camera's own principal point decides, not the image centre
+        person = {'x': 3.0, 'y': -1.65}  # 1.65 m right: u = 320 + 577.3 * 1.65 / 3 = 637.5, just inside
+        self.assertEqual(1, len(seen(person)))
+        shifted = CameraInfo(width=640, height=480, P=[577.3, 0, 335, 0, 0, 577.3, 240, 0, 0, 0, 1, 0])
+        self.assertEqual([], seen(person, camera=shifted))  # u = 652.5: outside
+
+    def test_a_camera_without_calibration_sees_nobody(self):
+        self.assertEqual([], seen({'x': 3.0, 'y': 0.0}, camera=CameraInfo()))
 
     def test_a_person_above_or_below_the_image_is_not_seen(self):
         # C2: only the horizontal field of view was checked; the camera looks level, the person is 2 m higher or lower
@@ -66,6 +74,7 @@ class TestPeopleOfWorld(unittest.TestCase):
         self.assertEqual([{'id': 'person-kitchen', 'x': 12.25, 'y': 2.2, 'yaw': -2.38, 'posture': 'standing',
                            'tags': ['LNotHolding'], 'shirt_colors': ['white']}], people_of_world(objects))
         self.assertEqual([], people_of_world(None))
+        self.assertEqual(1, len(people_of_world(objects[0])))  # an objects file of one entry (review r4 P6)
 
 
 

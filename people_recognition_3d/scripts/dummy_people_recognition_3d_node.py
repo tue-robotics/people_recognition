@@ -19,8 +19,7 @@ from geometry_msgs.msg import Point, Pose, Quaternion
 from image_recognition_msgs.msg import Recognition
 from sensor_msgs.msg import RegionOfInterest
 
-from people_recognition_3d.sim_people import DEFAULT_TAN_HALF_VERTICAL_FOV, people_in_view, people_of_world, \
-    person_image_box, tan_half_fov, world_axes_in_camera
+from people_recognition_3d.sim_people import people_in_view, people_of_world, person_image_box, world_axes_in_camera
 
 
 class DummyPeopleRecognition3DNode:
@@ -156,18 +155,18 @@ class DummyPeopleRecognition3DNode:
         try:
             transform = self._tf_buffer.lookup_transform(frame, self._world_frame, req.image_rgb.header.stamp,
                                                          rospy.Duration(0.5))
-        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
-            try:
-                transform = self._tf_buffer.lookup_transform(frame, self._world_frame, rospy.Time(0))
-            except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
-                rospy.logwarn("No transform from {} to {}, so no people: {}".format(self._world_frame, frame, e))
-                return []
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
+            # No fallback to the latest transform: the camera has moved since the image (a stale frame, KNOWN_ISSUES
+            # #31), so the people's boxes would not be where the image shows them (area 11 simulation)
+            rospy.logwarn("No transform from {} to {} at the image's time, so no people: {}".format(
+                self._world_frame, frame, e))
+            return []
         q, t = transform.transform.rotation, transform.transform.translation
         rotation = quaternion_matrix([q.x, q.y, q.z, q.w])[:3, :3]
         info = req.camera_info_depth
-        seen = people_in_view(world_people, rotation, [t.x, t.y, t.z], tan_half_fov(info.width, info.K[0]),
-                              tan_half_fov(info.height, info.K[4], DEFAULT_TAN_HALF_VERTICAL_FOV),
-                              max_range=self._max_range)
+        if not info.P[0]:
+            rospy.logwarn("The camera info has no calibration, so no people")
+        seen = people_in_view(world_people, rotation, [t.x, t.y, t.z], info, max_range=self._max_range)
         axes = world_axes_in_camera(rotation)
         return [self._fixed_person3d(req.image_rgb, dict(person, x=x, y=y, z=z), info, axes)
                 for person, (x, y, z) in seen]

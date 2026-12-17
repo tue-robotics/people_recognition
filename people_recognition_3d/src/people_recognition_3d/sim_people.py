@@ -31,9 +31,6 @@ PERSON_FOOTPRINT = {'standing': (0.6, 0.6), 'sitting': (0.7, 0.7), 'lying': (1.8
 LEVEL_CAMERA_AXES = ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0))
 #: Points nearer than this in front of the camera (m) are not projected
 MIN_PROJECTED_DEPTH = 0.1
-#: Half the field of view of HERO's head camera (Xtion: 58 by 45 degrees), when the camera info has none
-DEFAULT_TAN_HALF_FOV = math.tan(math.radians(29.0))
-DEFAULT_TAN_HALF_VERTICAL_FOV = math.tan(math.radians(22.5))
 
 
 def people_of_world(objects):
@@ -43,53 +40,48 @@ def people_of_world(objects):
     >>> people_of_world([{"id": "person-kitchen", "type": "person_standing", "x": 12.25, "y": 2.2, "yaw": -2.38,
     ...                   "person": {"posture": "standing"}}, {"id": "apple-1", "type": "apple", "x": 1, "y": 1}])
     [{'posture': 'standing', 'id': 'person-kitchen', 'x': 12.25, 'y': 2.2, 'yaw': -2.38}]
+
+    :param objects: the entries of an objects file: a list, or one entry (the spawner takes both)
     """
+    entries = [objects] if isinstance(objects, dict) else objects or []
     return [dict(entry['person'], id=entry['id'], x=float(entry['x']), y=float(entry['y']),
                  yaw=float(entry.get('yaw', 0.0)))
-            for entry in objects or [] if entry.get('person')]
+            for entry in entries if entry.get('person')]
 
 
-def tan_half_fov(size, focal_length, default=DEFAULT_TAN_HALF_FOV):
+def people_in_view(world_people, rotation, translation, camera_info, max_range=6.0, min_range=0.3):
     """
-    tan of half the field of view along one image axis, from the camera info (the image's width and fx, or its height
-    and fy, in pixels)
-
-    >>> tan_half_fov(640, 320)
-    1.0
-    """
-    if not size or not focal_length:
-        return default
-    return size / (2.0 * focal_length)
-
-
-def people_in_view(world_people, rotation, translation, tan_half_horizontal_fov,
-                   tan_half_vertical_fov=DEFAULT_TAN_HALF_VERTICAL_FOV, max_range=6.0, min_range=0.3):
-    """
-    The people the camera sees (their centre inside the field of view, within range), with their position in the camera
-    frame. The camera frame is the optical frame: x to the right in the image, y down, z away from the camera.
+    The people the camera sees (their centre inside the image, within range), with their position in the camera frame.
+    The camera frame is the optical frame: x to the right in the image, y down, z away from the camera. Inside the
+    image as ROS projects it (image_geometry.PinholeCameraModel, as person_image_box); a camera info without
+    calibration sees nobody (nothing to project with).
 
     Example: a camera at (0, 0, 1) in the world looking along the world x axis sees a person at (3, 0), 3 m ahead,
-    but not one at (-3, 0) behind it, nor one at (3, 4), outside the field of view.
+    but not one at (-3, 0) behind it, nor one at (3, 4), outside the image.
 
     :param world_people: list of person dicts with 'x' and 'y' in the world frame (see the module docstring)
     :param rotation: 3x3 rotation of the transform from the world frame to the camera frame
     :param translation: translation (3) of that transform
-    :param tan_half_horizontal_fov: tan of half the horizontal field of view
-    :param tan_half_vertical_fov: tan of half the vertical field of view (a person above or below the image is not seen)
+    :param camera_info: sensor_msgs/CameraInfo of the image the people are seen in
     :param max_range: people further away than this (m) are not seen
     :param min_range: people closer than this (m, along the view direction) are not seen
     :return: list of (person dict, (x, y, z) in the camera frame)
     """
+    if not camera_info.width or not camera_info.height or not camera_info.P[0]:
+        return []
+    camera = PinholeCameraModel()
+    camera.fromCameraInfo(camera_info)
     rotation = np.asarray(rotation, dtype=float)
     translation = np.asarray(translation, dtype=float)
     seen = []
     for person in world_people:
         height = person.get('height', CENTRE_HEIGHT.get(person.get('posture', 'standing'), 1.0))
         x, y, z = rotation.dot([float(person['x']), float(person['y']), float(height)]) + translation
-        if (z < min_range or math.hypot(x, z) > max_range or abs(x) > z * tan_half_horizontal_fov
-                or abs(y) > z * tan_half_vertical_fov):
+        if z < min_range or math.hypot(x, z) > max_range:
             continue
-        seen.append((person, (float(x), float(y), float(z))))
+        u, v = camera.project3dToPixel((x, y, z))
+        if 0 <= u < camera_info.width and 0 <= v < camera_info.height:
+            seen.append((person, (float(x), float(y), float(z))))
     return seen
 
 
